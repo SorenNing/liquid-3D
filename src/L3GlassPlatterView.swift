@@ -61,7 +61,8 @@ public final class L3GlassPlatterView: UIView {
         let radius = min(max(cornerRadius, 0), min(bounds.width, bounds.height) / 2)
         layer.cornerRadius = radius
         layer.cornerCurve = .circular
-        layer.masksToBounds = true
+        // Keep the outer rim and shadow visible; only the material body is clipped.
+        layer.masksToBounds = false
         platter.frame = bounds
         platter.layer.cornerCurve = .circular
         platter.layer.cornerRadius = radius

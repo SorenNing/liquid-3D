@@ -433,14 +433,27 @@ static L3MenuState *Owner(UIView *cell) {
 static BOOL Visible(UIView *v) {
     return v && !v.hidden && v.alpha > .01 && !CGRectIsEmpty(v.bounds);
 }
+static UIImageView *FindImageCarrier(UIView *host, unsigned depth) {
+    if (!host || !depth) return nil;
+    if ([host isKindOfClass:UIImageView.class] && ((UIImageView *)host).image) return (UIImageView *)host;
+    for (UIView *child in host.subviews) {
+        UIImageView *found = FindImageCarrier(child, depth - 1);
+        if (found) return found;
+    }
+    return nil;
+}
 static void ContentLayout(UIView *row,SEL cmd) {
     ((void(*)(id,SEL))contentOrig)(row,cmd);
     L3MenuState *s = Owner(row);
-    if (!s || !row.window || Visible(Part(row,"securePasteButtonSlotView"))) return;
+    if (!s || !row.window) return;
     UIView *icon = Part(row,"iconView");
     if (!Visible(icon)) icon = Part(row,"iconImageView");
     UIView *title = Part(row,"labelStackView");
     if (!Visible(title)) title = Part(row,"titleLabel");
+    if (!Visible(icon)) {
+        UIView *secureSlot = Part(row,"securePasteButtonSlotView");
+        icon = FindImageCarrier(secureSlot, 6);
+    }
     if (!Visible(icon)) {
         UIView *candidate = Part(row,"trailingImageView");
         if (![candidate isKindOfClass:UIImageView.class] || !((UIImageView *)candidate).image ||
