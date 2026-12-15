@@ -4,9 +4,7 @@ import UIKit
 @MainActor
 public func L3CreatePlatter() -> UnsafeMutableRawPointer {
     let glass = L3GlassPlatterView(frame: .zero)
-    glass.usesContinuousCorners = false
     glass.accessibilityElementsHidden = true
-    glass.isUserInteractionEnabled = false
     return Unmanaged.passRetained(glass).toOpaque()
 }
 

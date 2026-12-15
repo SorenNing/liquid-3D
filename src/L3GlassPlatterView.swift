@@ -16,15 +16,36 @@ public final class L3GlassPlatterView: UIView {
     private let shadowLayer = CALayer()
     private let edgeShadeLayer = CALayer()
     private let edgeGlowLayer = CALayer()
-    private var edgeKey: [CGFloat]?
-    private var shadowKey: [CGFloat]?
+    private struct EdgeKey: Equatable {
+        let bounds, frame: CGRect
+        let scale, radius: CGFloat
+        let dark: Bool
+    }
+    private struct ShadowKey: Equatable {
+        let bounds: CGRect
+        let radius: CGFloat
+    }
+    private var edgeKey: EdgeKey?
+    private var shadowKey: ShadowKey?
+
+    // Keep both caps at native resolution. Only the middle of a constant strip
+    // can expand. Short axes stay intact, even on a one-row menu.
+    private struct Tile {
+        let width, height, trimX, trimY: Int
+        let center: CGRect
+        init(_ size: CGSize, scale: CGFloat, cap: Int) {
+            let w = Int((size.width * scale).rounded())
+            let h = Int((size.height * scale).rounded())
+            let tw = min(w, 2 * cap + 4), th = min(h, 2 * cap + 4)
+            width = tw; height = th; trimX = w - tw; trimY = h - th
+            let x = w > tw ? CGFloat(cap) / CGFloat(tw) : 0
+            let y = h > th ? CGFloat(cap) / CGFloat(th) : 0
+            center = CGRect(x: x, y: y, width: 1 - 2 * x, height: 1 - 2 * y)
+        }
+    }
     public var cornerRadius: CGFloat = 20 {
         didSet { if cornerRadius != oldValue { setNeedsLayout() } }
     }
-    public var usesContinuousCorners = false {
-        didSet { if usesContinuousCorners != oldValue { setNeedsLayout() } }
-    }
-
     public override init(frame: CGRect) {
         super.init(frame: frame)
         setup()
@@ -41,6 +62,8 @@ public final class L3GlassPlatterView: UIView {
         isUserInteractionEnabled = false
         shadowLayer.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
         layer.addSublayer(shadowLayer)
+        layer.cornerCurve = .circular
+        platter.layer.cornerCurve = .circular
         platter.isUserInteractionEnabled = false
         platter.clipsToBounds = true
         addSubview(platter)
@@ -54,18 +77,16 @@ public final class L3GlassPlatterView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width > 2, bounds.height > 2 else { return }
+        guard window != nil, bounds.width > 2, bounds.height > 2 else { return }
         updateFill()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let radius = min(max(cornerRadius, 0), min(bounds.width, bounds.height) / 2)
-        layer.cornerRadius = radius
-        layer.cornerCurve = .circular
+        if layer.cornerRadius != radius { layer.cornerRadius = radius }
         // Keep the outer rim and shadow visible; only the material body is clipped.
         layer.masksToBounds = false
-        platter.frame = bounds
-        platter.layer.cornerCurve = .circular
-        platter.layer.cornerRadius = radius
+        if platter.frame != bounds { platter.frame = bounds }
+        if platter.layer.cornerRadius != radius { platter.layer.cornerRadius = radius }
         // Keep the material in the rounded body. A square effect superlayer must not show at the corners.
         platter.layer.masksToBounds = true
         updateEdges()
@@ -75,7 +96,8 @@ public final class L3GlassPlatterView: UIView {
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) ||
+            traitCollection.displayScale != previousTraitCollection?.displayScale {
             applyAppearance()
         }
     }
@@ -91,6 +113,10 @@ public final class L3GlassPlatterView: UIView {
         if window == nil {
             animator?.stopAnimation(true)
             animator = nil
+            platter.effect = nil
+            edgeKey = nil; shadowKey = nil
+            edgeGlowLayer.contents = nil; edgeShadeLayer.contents = nil
+            shadowLayer.contents = nil; shadowLayer.mask = nil
         } else { setNeedsLayout() }
     }
 
@@ -102,9 +128,9 @@ public final class L3GlassPlatterView: UIView {
         animator?.stopAnimation(true)
         animator = nil
         let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
-        let effect = UIBlurEffect(style: material)
         platter.effect = nil
         guard transparency < 100 else { return }
+        let effect = UIBlurEffect(style: material)
         guard transparency > 0 else { platter.effect = effect; return }
         let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak target = self.platter] in
             target?.effect = effect
@@ -131,26 +157,29 @@ public final class L3GlassPlatterView: UIView {
                                width: maxX - minX, height: maxY - minY)
             }
         }
-        edgeShadeLayer.frame = frame
-        edgeGlowLayer.frame = frame
         let dark = traitCollection.userInterfaceStyle == .dark
-        let key: [CGFloat] = [bounds.width, bounds.height, frame.width, frame.height,
-                              frame.minX, frame.minY, scale, cornerRadius, dark ? 1 : 0]
+        let key = EdgeKey(bounds: bounds, frame: frame, scale: scale, radius: cornerRadius, dark: dark)
         guard key != edgeKey else { return }
-        edgeKey = key
         let body = bounds.offsetBy(dx: -frame.minX, dy: -frame.minY)
-        let images = Self.edgeImages(size: frame.size, body: body, radius: cornerRadius, scale: scale, isDark: dark, antialias: true)
+        // Both straight-edge profiles quantize to zero after 56 pixels.
+        // Include the 1pt outer rim, pixel rounding and two guard pixels.
+        let cap = Int(ceil(max(cornerRadius * scale, 56) + scale)) + 3
+        let tile = Tile(frame.size, scale: scale, cap: cap)
+        let images = Self.edgeImages(tile: tile, body: body, radius: cornerRadius, scale: scale, isDark: dark)
+        guard let shade = images.shade, let glow = images.glow else { return }
+        edgeKey = key
+        edgeShadeLayer.frame = frame; edgeGlowLayer.frame = frame
+        edgeShadeLayer.contentsCenter = tile.center; edgeGlowLayer.contentsCenter = tile.center
         edgeShadeLayer.contentsScale = scale
         edgeGlowLayer.contentsScale = scale
-        edgeShadeLayer.contents = images.shade
-        edgeGlowLayer.contents = images.glow
+        edgeShadeLayer.contents = shade
+        edgeGlowLayer.contents = glow
     }
 
     private func updateShadow() {
         let size = bounds.size
-        let key = [size.width, size.height, cornerRadius]
+        let key = ShadowKey(bounds: bounds, radius: cornerRadius)
         guard key != shadowKey else { return }
-        shadowKey = key
         let sigma: CGFloat = 2.8
         let offset: CGFloat = 8.03
         let margin = (sigma * 3 + offset).rounded(.up)
@@ -161,16 +190,25 @@ public final class L3GlassPlatterView: UIView {
         let corner = min(max(cornerRadius, 0), min(body.width, body.height) / 2)
         let outside = UIBezierPath(rect: outer)
         outside.append(UIBezierPath(roundedRect: body, cornerRadius: corner))
-        let mask = CAShapeLayer()
+        let mask = (shadowLayer.mask as? CAShapeLayer) ?? CAShapeLayer()
         mask.frame = outer
         mask.path = outside.cgPath
         mask.fillRule = .evenOdd
         shadowLayer.mask = mask
-        shadowLayer.contentsScale = 2
-        shadowLayer.contents = Self.shadowImage(bar: size, cornerRadius: cornerRadius, margin: margin, sigma: sigma,
-                                                offset: offset, opacity: 0.012, scale: 2)
+        // Preserve the 2x shadow, its offset and the complete rounded ends.
+        // 8 sigma leaves < 1e-14 coverage outside the retained blur margin.
+        let scale: CGFloat = 2
+        let cap = Int(ceil((margin + corner + abs(offset) + 8 * sigma) * scale)) + 2
+        let tile = Tile(outer.size, scale: scale, cap: cap)
+        let bar = CGSize(width: size.width - CGFloat(tile.trimX) / scale,
+                         height: size.height - CGFloat(tile.trimY) / scale)
+        guard let image = Self.shadowImage(tile: tile, bar: bar, cornerRadius: corner, margin: margin, sigma: sigma,
+                                           offset: offset, opacity: 0.012, scale: scale) else { return }
+        shadowKey = key
+        shadowLayer.contentsScale = scale
+        shadowLayer.contentsCenter = tile.center
+        shadowLayer.contents = image
     }
-
 
     static func ngRimCoverage(_ distance: CGFloat, normalX: CGFloat, normalY: CGFloat) -> CGFloat {
         let major = max(abs(normalX), abs(normalY))
@@ -186,8 +224,8 @@ public final class L3GlassPlatterView: UIView {
         return distance < 0 ? 1 - area : area
     }
 
-    private static func edgeImages(size: CGSize, body: CGRect, radius requestedRadius: CGFloat, scale: CGFloat, isDark: Bool, antialias: Bool = false) -> (shade: CGImage?, glow: CGImage?) {
-        let width = Int((size.width * scale).rounded()), height = Int((size.height * scale).rounded())
+    private static func edgeImages(tile: Tile, body: CGRect, radius requestedRadius: CGFloat, scale: CGFloat, isDark: Bool) -> (shade: CGImage?, glow: CGImage?) {
+        let width = tile.width, height = tile.height
         guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return (nil, nil) }
         var shade = [UInt8](repeating: 0, count: width * height * 4)
         var glow = [UInt8](repeating: 0, count: width * height * 4)
@@ -205,8 +243,9 @@ public final class L3GlassPlatterView: UIView {
             return values[index] + (values[index + 1] - values[index]) * fraction
         }
         for y in 0..<height {
+            let dy = CGFloat(y < height / 2 ? y : y + tile.trimY) + 0.5 - centerY
             for x in 0..<width {
-                let dx = CGFloat(x) + 0.5 - centerX, dy = CGFloat(y) + 0.5 - centerY
+                let dx = CGFloat(x < width / 2 ? x : x + tile.trimX) + 0.5 - centerX
                 let qx = abs(dx) - straightX, qy = abs(dy) - straightY
                 let sy: CGFloat = dy < 0 ? -1 : 1
                 let normalX: CGFloat, normalY: CGFloat, distance: CGFloat
@@ -224,37 +263,23 @@ public final class L3GlassPlatterView: UIView {
                     normalX = 0
                     normalY = sy
                 }
+                if distance < -56 || distance > 3 { continue }
                 let side = pow(normalX * normalX, 3)
                 let vertical = pow(normalY * normalY, 0.8)
                 var shadeAlpha: CGFloat = 0
                 var glowLevel: CGFloat = 0
-                if antialias {
-                    let inside = ngRimCoverage(distance, normalX: normalX, normalY: normalY)
-                    let near = ngRimCoverage(distance - 1, normalX: normalX, normalY: normalY)
-                    let far = ngRimCoverage(distance - 2, normalX: normalX, normalY: normalY)
-                    shadeAlpha = (near - inside) * (isDark ? 0.70 * side : 0.12 + 0.23 * side)
-                        + (far - near) * (isDark ? 0.34 * side : 0.06 + 0.11 * side)
-                    if inside > 0 {
-                        let depth = max(-distance, 0)
-                        glowLevel = profile(glowProfile, at: depth) * vertical * inside
-                        if normalY < 0 {
-                            shadeAlpha += 0.016 * exp(-pow((depth - 33) / 18, 2)) * normalY * normalY * inside
-                        }
-                        shadeAlpha += 0.021 * exp(-pow(depth / 35, 2)) * normalX * normalX * inside
-                    }
-                } else if distance >= 0 {
-                    if distance < 1 {
-                        shadeAlpha = isDark ? 0.70 * side : 0.12 + 0.23 * side
-                    } else if distance < 2 {
-                        shadeAlpha = isDark ? 0.34 * side : 0.06 + 0.11 * side
-                    }
-                } else {
-                    let depth = -distance
-                    glowLevel = profile(glowProfile, at: depth) * vertical
+                let inside = ngRimCoverage(distance, normalX: normalX, normalY: normalY)
+                let near = ngRimCoverage(distance - 1, normalX: normalX, normalY: normalY)
+                let far = ngRimCoverage(distance - 2, normalX: normalX, normalY: normalY)
+                shadeAlpha = (near - inside) * (isDark ? 0.70 * side : 0.12 + 0.23 * side)
+                    + (far - near) * (isDark ? 0.34 * side : 0.06 + 0.11 * side)
+                if inside > 0 {
+                    let depth = max(-distance, 0)
+                    glowLevel = profile(glowProfile, at: depth) * vertical * inside
                     if normalY < 0 {
-                        shadeAlpha = 0.016 * exp(-pow((depth - 33) / 18, 2)) * normalY * normalY
+                        shadeAlpha += 0.016 * exp(-pow((depth - 33) / 18, 2)) * normalY * normalY * inside
                     }
-                    shadeAlpha += 0.021 * exp(-pow(depth / 35, 2)) * normalX * normalX
+                    shadeAlpha += 0.021 * exp(-pow(depth / 35, 2)) * normalX * normalX * inside
                 }
                 let offset = (y * width + x) * 4
                 let shadeByte = UInt8(min(max(shadeAlpha, 0), 1) * 255)
@@ -275,36 +300,49 @@ public final class L3GlassPlatterView: UIView {
         return (image(&shade), image(&glow))
     }
 
-    static func shadowImage(bar: CGSize, cornerRadius: CGFloat, margin: CGFloat, sigma: CGFloat, offset: CGFloat, opacity: CGFloat, scale: CGFloat) -> CGImage? {
-        let width = Int(((bar.width + 2 * margin) * scale).rounded())
-        let height = Int(((bar.height + 2 * margin) * scale).rounded())
+    private static func shadowImage(tile: Tile, bar: CGSize, cornerRadius: CGFloat, margin: CGFloat, sigma: CGFloat, offset: CGFloat, opacity: CGFloat, scale: CGFloat) -> CGImage? {
+        let width = tile.width, height = tile.height
         let rows = max(Int((bar.height * scale).rounded()), 1)
         guard width > 0, height > 0 else { return nil }
         let spread = max(sigma * scale, 0.5) * 2.0.squareRoot()
         let radius = min(max(cornerRadius, 0), min(bar.width, bar.height) / 2) * scale
         let left = margin * scale
-        var horizontal = [Float](repeating: 0, count: rows * width)
-        for row in 0..<rows {
-            let y = max(0, abs(CGFloat(row) + 0.5 - bar.height * scale / 2) - (bar.height * scale / 2 - radius))
-            let half = max(radius * radius - y * y, 0).squareRoot()
-            let start = left + radius - half
-            let end = left + bar.width * scale - radius + half
-            for column in 0..<width {
-                let x = CGFloat(column) + 0.5
-                horizontal[row * width + column] = Float(0.5 * (erfc((x - end) / spread) - erfc((x - start) / spread)))
-            }
-        }
+        // The vertical kernel depends only on pixel - row, not on the image
+        // dimensions. Accumulate a single horizontal scanline into its support.
         let top = (margin + offset) * scale
-        let norm = 1 / (max(sigma * scale, 0.5) * (2 * CGFloat.pi).squareRoot())
-        var vertical = [Float](repeating: 0, count: height * rows)
-        for pixel in 0..<height {
+        let sd = max(sigma * scale, 0.5)
+        let norm = 1 / (sd * (2 * CGFloat.pi).squareRoot())
+        let first = Int(floor(top - 8 * sd)), last = Int(ceil(top + 8 * sd))
+        let weights: [Float] = (first...last).map { delta in
+            let d = (CGFloat(delta) - top) / sd
+            return Float(norm * exp(-0.5 * d * d))
+        }
+        var line = [Float](repeating: 0, count: width)
+        var coverage = [Float](repeating: 0, count: height * width)
+        let halfHeight = bar.height * scale / 2
+        let right = left + bar.width * scale
+        var previous: CGFloat = -1
+        coverage.withUnsafeMutableBufferPointer { output in
+            guard let base = output.baseAddress else { return }
             for row in 0..<rows {
-                let distance = (CGFloat(pixel) - CGFloat(row) - top) / max(sigma * scale, 0.5)
-                vertical[pixel * rows + row] = Float(norm * exp(-0.5 * distance * distance))
+                let y = max(0, abs(CGFloat(row) + 0.5 - halfHeight) - (halfHeight - radius))
+                if y != previous {
+                    previous = y
+                    let half = max(radius * radius - y * y, 0).squareRoot()
+                    let start = left + radius - half, end = right - radius + half
+                    for column in 0..<width {
+                        let x = CGFloat(column) + 0.5
+                        line[column] = Float(0.5 * (erfc((x - end) / spread) - erfc((x - start) / spread)))
+                    }
+                }
+                let lo = max(0, row + first), hi = min(height, row + last + 1)
+                for pixel in lo..<hi {
+                    var weight = weights[pixel - row - first]
+                    let dest = base.advanced(by: pixel * width)
+                    vDSP_vsma(line, 1, &weight, dest, 1, dest, 1, vDSP_Length(width))
+                }
             }
         }
-        var coverage = [Float](repeating: 0, count: height * width)
-        vDSP_mmul(vertical, 1, horizontal, 1, &coverage, 1, vDSP_Length(height), vDSP_Length(width), vDSP_Length(rows))
         var bytes = [UInt8](repeating: 0, count: height * width * 4)
         for index in 0..<(height * width) {
             bytes[index * 4 + 3] = UInt8(min(max(CGFloat(coverage[index]) * opacity, 0), 1) * 255 + 0.5)

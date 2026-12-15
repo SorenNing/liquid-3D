@@ -72,5 +72,24 @@ for tool in (p/'tools').glob('*.py'):
 assert 'static func shadowImage' in glass and 'layer.masksToBounds = true' in glass
 assert 'NSA' + 'ttachmentAttributeName' not in glass
 assert 'NSA' + 'ttachmentAttributeName' in menu and 'menu.subviews' in menu
-assert 'icon-unmapped carrier=' in menu and 'platter.layer.masksToBounds = true' in glass
+assert 'platter.layer.masksToBounds = true' in glass and 'layer.masksToBounds = false' in glass
+assert 'NSLog(' not in menu and 'NSTimer' not in menu and 'dispatch_after' not in menu
+assert 'usesContinuousCorners' not in bridge and 'usesContinuousCorners' not in glass
+assert 'cutoutClass = NSClassFromString(@"_UICutoutShadowView")' in menu
+hide = menu.split('static BOOL HideCutout(',1)[1].split('\n}',1)[0]
+assert 'child.hidden = YES' in hide and 'isKindOfClass:cutoutClass' in hide
+assert not any(x in hide for x in ['s.glass', 's.styled', '.bounds', '.window', 'HasForeground', 'dispatch_async'])
+for host, callback in [('listClass','Added'), ('menu','MenuAdded')]:
+    assert f'Install({host},@selector(didAddSubview:)' in menu
+    added = menu.split('static void '+callback+'(',1)[1].split('\n}',1)[0]
+    assert 'HideCutout(child)' in added and 'dispatch_async' not in added and 'layoutIfNeeded' not in added
+    assert added.index('HideCutout(child)') < added.find('State(list)') if 'State(list)' in added else True
+assert not any(x in menu for x in ['SyncCutouts','shadow.size.width','menuLayoutOrig'])
+assert 'vDSP_mmul' not in glass and 'vDSP_vsma' in glass
+assert glass.count('contentsCenter = tile.center') == 3
+assert 'edgeGlowLayer.contents = nil' in glass and 'shadowLayer.contents = nil' in glass
+assert 'static void EnsureConfig' in menu and 'L3ReadConfig()' not in menu.split('static void Setup(void)',1)[1]
+assert 'if (moved || resized || configure) [glass layoutIfNeeded]' in menu
+prefs=(p/'Prefs/Liquid3DPrefsController.m').read_text()
+assert prefs.index('if ([values[key] isEqual:value]) return') < prefs.index('CFPreferencesSetAppValue')
 print('PASS: original material and license hashes, settings, theme, radius, menu-only scope, cleanup, manual workflow, Python syntax')
