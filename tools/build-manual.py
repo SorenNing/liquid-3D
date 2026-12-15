@@ -45,7 +45,7 @@ def main():
         '-swift-version', '5', '-O', '-whole-module-optimization', '-emit-library',
         '-module-name', 'Liquid3DPlatter', '-Xlinker', '-install_name',
         '-Xlinker', '@rpath/Liquid3D.dylib', '-lc++']
-    for framework in ('Foundation', 'UIKit', 'QuartzCore', 'CoreGraphics', 'Accelerate'):
+    for framework in ('Foundation', 'CoreFoundation', 'UIKit', 'QuartzCore', 'CoreGraphics', 'Accelerate'):
         swift += ['-framework', framework]
     if args.scheme == 'roothide':
         swift += ['-L' + str(P / 'packaging/stubs'), '-Xlinker', '-needed-lroothide']
@@ -54,12 +54,30 @@ def main():
     run(['codesign', '--verify', '--strict', dest])
     shutil.copyfile(P / 'src/Filter.plist', dylibs / 'Liquid3D.plist')
 
+    prefs = P / 'Prefs'
+    bundle = stage / prefix / 'Library/PreferenceBundles/Liquid3DPrefs.bundle'
+    loader = stage / prefix / 'Library/PreferenceLoader/Preferences'
+    bundle.mkdir(parents=True)
+    loader.mkdir(parents=True)
+    executable = bundle / 'Liquid3DPrefs'
+    link = ['-L' + str(P / 'packaging/stubs'), '-Wl,-needed-lroothide'] if args.scheme == 'roothide' else []
+    run(tool('clang') + target + [
+        '-O2', '-fblocks', '-fobjc-arc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-bundle',
+        '-F' + str(prefs / 'Stubs'), '-framework', 'Preferences', '-framework', 'UIKit',
+        '-framework', 'Foundation', '-framework', 'CoreFoundation', '-framework', 'CoreGraphics',
+        prefs / 'Liquid3DPrefsController.m', '-o', executable,
+    ] + link)
+    run(['codesign', '--force', '--sign', '-', '--timestamp=none', executable])
+    run(['codesign', '--verify', '--strict', executable])
+    for resource in ('Info.plist', 'Root.plist'):
+        shutil.copyfile(prefs / 'Resources' / resource, bundle / resource)
+    shutil.copyfile(prefs / 'entry.plist', loader / 'Liquid3D.plist')
+
     metadata = stage / 'DEBIAN'
     metadata.mkdir()
     control = (P / 'control').read_text().replace('Architecture: iphoneos-arm64\n', 'Architecture: ' + architecture + '\n')
     if args.scheme == 'roothide':
-        control = control.replace('Depends: mobilesubstrate, firmware (>= 17.0)',
-                                  'Depends: mobilesubstrate, firmware (>= 17.0), roothide (>= 0.0.1)')
+        control = control.replace(', preferenceloader\n', ', preferenceloader, roothide (>= 0.0.1)\n')
     docs = stage / prefix / 'usr/share/doc/com.ning.liquid3d'
     docs.mkdir(parents=True)
     shutil.copyfile(P / 'Vendor/GlassPlatter/NOTICE', docs / 'NOTICE')

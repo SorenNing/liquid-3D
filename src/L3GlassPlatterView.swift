@@ -7,7 +7,12 @@ import UIKit
 public final class L3GlassPlatterView: UIView {
     private static let darkEdgeGlow: [CGFloat] = [53, 38, 25, 10, 8, 7, 6, 5, 4, 4, 3, 3, 2, 2, 2, 1, 1]
     private static let lightEdgeGlow: [CGFloat] = [43, 30, 17, 6, 4, 3, 2, 2, 1, 1]
-    private let platter = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialLight))
+    private let platter = UIVisualEffectView(effect: nil)
+    private var animator: UIViewPropertyAnimator?
+    private var fillStyle: UIUserInterfaceStyle?
+    var transparency: CGFloat = 25 {
+        didSet { if transparency != oldValue { fillStyle = nil; setNeedsLayout() } }
+    }
     private let shadowLayer = CALayer()
     private let edgeShadeLayer = CALayer()
     private let edgeGlowLayer = CALayer()
@@ -36,7 +41,6 @@ public final class L3GlassPlatterView: UIView {
         isUserInteractionEnabled = false
         shadowLayer.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
         layer.addSublayer(shadowLayer)
-        platter.overrideUserInterfaceStyle = .light
         platter.isUserInteractionEnabled = false
         platter.clipsToBounds = true
         addSubview(platter)
@@ -51,6 +55,7 @@ public final class L3GlassPlatterView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 2, bounds.height > 2 else { return }
+        updateFill()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         platter.frame = bounds
@@ -72,6 +77,37 @@ public final class L3GlassPlatterView: UIView {
     private func applyAppearance() {
         edgeKey = nil
         setNeedsLayout()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        fillStyle = nil
+        if window == nil {
+            animator?.stopAnimation(true)
+            animator = nil
+        } else { setNeedsLayout() }
+    }
+
+    // Like LiquidAlert, scrub just the live effect. Never fade the text or rim.
+    private func updateFill() {
+        let style = traitCollection.userInterfaceStyle
+        guard window != nil, style != fillStyle else { return }
+        fillStyle = style
+        animator?.stopAnimation(true)
+        animator = nil
+        let material: UIBlurEffect.Style = style == .dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
+        let effect = UIBlurEffect(style: material)
+        platter.effect = nil
+        guard transparency < 100 else { return }
+        guard transparency > 0 else { platter.effect = effect; return }
+        let a = UIViewPropertyAnimator(duration: 1, curve: .linear) { [weak target = self.platter] in
+            target?.effect = effect
+        }
+        a.scrubsLinearly = true
+        a.startAnimation()
+        a.pauseAnimation()
+        a.fractionComplete = 1 - transparency / 100
+        animator = a
     }
 
     private func updateEdges() {
@@ -113,6 +149,14 @@ public final class L3GlassPlatterView: UIView {
         let offset: CGFloat = 8.03
         let margin = (sigma * 3 + offset).rounded(.up)
         shadowLayer.frame = bounds.insetBy(dx: -margin, dy: -margin)
+        // Cut out the body; the shadow is outside the material mask.
+        let outside = UIBezierPath(rect: shadowLayer.bounds)
+        outside.append(UIBezierPath(roundedRect: shadowLayer.bounds.insetBy(dx: margin, dy: margin), cornerRadius: cornerRadius))
+        let mask = CAShapeLayer()
+        mask.frame = shadowLayer.bounds
+        mask.path = outside.cgPath
+        mask.fillRule = .evenOdd
+        shadowLayer.mask = mask
         shadowLayer.contentsScale = 2
         shadowLayer.contents = Self.shadowImage(bar: size, cornerRadius: cornerRadius, margin: margin, sigma: sigma,
                                                 offset: offset, opacity: 0.012, scale: 2)

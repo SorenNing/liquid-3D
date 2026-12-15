@@ -18,17 +18,43 @@ assert plistlib.loads((p/'src/Filter.plist').read_bytes())=={'Filter':{'Bundles'
 menu=(p/'src/L3Menu.mm').read_text()
 bridge=(p/'src/L3Material.swift').read_text()
 glass=(p/'src/L3GlassPlatterView.swift').read_text()
-assert 'glass.cornerRadius = 20' in bridge and 'L3CreatePlatter' in bridge
+assert 'glass.cornerRadius = CGFloat(radius)' in bridge and 'L3CreatePlatter' in bridge
 assert 's.installed' not in menu and 'fx.effect =' not in menu
 assert 'src/L3GlassPlatterView.swift' in (p/'tools/build-manual.py').read_text()
-for token in ['systemChromeMaterialLight','edgeGlowLayer','edgeShadeLayer','shadowImage','straightY','plusL']:
+for token in ['systemUltraThinMaterialDark','systemUltraThinMaterialLight','a.fractionComplete = 1 - transparency / 100', 'shadowLayer.mask = mask','platter.clipsToBounds = true','edgeGlowLayer','edgeShadeLayer','shadowImage','straightY','plusL']:
     assert token in glass
 assert menu.index('insertSubview:glass atIndex:0') < menu.index('Reconcile(s,found)')
-for token in ['_clampedCornerRadius','MIN(20.0','icon.frame=a','t.origin.x = CGRectGetMaxX(i)+12','Reconcile(s,nil)','bgView','obscuringMaterialView','s.busy','dispatch_once','prepareForReuse','locationInView:s.light','kCAGradientLayerRadial','Fade(pill','v.userInteractionEnabled = NO','UIAccessibilityIsReduceTransparencyEnabled']:
+for token in ['_clampedCornerRadius','MIN(cfg.radius','icon.frame=a','t.origin.x = CGRectGetMaxX(i)+12','Reconcile(s,nil)','bgView','obscuringMaterialView','s.busy','dispatch_once','prepareForReuse','locationInView:list','kCAGradientLayerRadial','Fade(pill','v.userInteractionEnabled = NO','UIAccessibilityIsReduceTransparencyEnabled']:
     assert token in menu, token
 for token in ['[UIVisualEffectView alloc]', 'addGestureRecognizer:', 'sendActionsForControlEvents:', 'CADisplayLink', 'snapshotView', 'setFont:', 'PlatformMetrics', 'list.frame =', 'fx.frame =', 'cell.frame =']:
     assert token not in menu, token
 assert set(re.findall(r'^ +Install\((\w+),', menu, re.M))=={'listClass','menu','cell','content'}
+assert 'overrideUserInterfaceStyle = .light' not in glass and 'platter.alpha' not in glass
+assert 'L3ConfigurePlatter' in bridge and 'Radius(b),cfg.transparency' in menu
+for token in ['Align(s.changes,list,Radius(b),NO)','Align(s.changes,v,Radius(b),YES)','Undo(s.changes)',
+              'addTarget:s action:@selector(track:)','removeTarget:s action:@selector(track:)',
+              'bringSubviewToFront:s.light','cfg.hideSeparators','selectedBackgroundView','ResetRow(cell)',
+              'notify_register_dispatch(L3_NOTIFY','!cfg.enabled','!cfg.pill','!cfg.glow']:
+    assert token in menu,token
+header=(p/'src/L3Settings.h').read_text()
+items=plistlib.loads((p/'Prefs/Resources/Root.plist').read_bytes())['items']
+values={i['key']:i for i in items if 'key' in i}
+assert set(values)=={'Enabled','HideSeparators','Glow','Pill','CornerRadius','Transparency'}
+for k,i in values.items():
+    assert i['defaults']==control['Package'] and k in header
+    if k in ('CornerRadius','Transparency'):
+        default,upper=(20,44) if k=='CornerRadius' else (25,100)
+        assert i['cell']=='PSSliderCell' and i['min']==0 and i['max']==upper and i['default']==default
+        assert f'@"{k}"], {default}, {upper}' in header
+    else: assert i['cell']=='PSSwitchCell' and i['default'] is True
+assert 'preferenceloader' in control['Depends']
+assert plistlib.loads((p/'Prefs/Resources/Info.plist').read_bytes())['CFBundleVersion']==cfg['version']
+for w in [32,88,250,320,430]:
+    for h in [12,38,44,84,280,900]:
+        for radius in range(45):
+            applied=min(w/2,h/2,radius)
+            assert 0<=applied<=radius and 2*applied<=min(w,h)
+            assert min(applied,min(w,h)/2)==applied
 for width in range(88,501):
     for icon in (14,20,24,32,48):
         for leading in (0,24,48):
@@ -43,4 +69,4 @@ assert workflow.split('on:\n',1)[1].startswith('  workflow_dispatch:\n')
 assert not re.search(r'^  (push|pull_request|schedule):',workflow,re.M)
 for tool in (p/'tools').glob('*.py'):
     compile(tool.read_text(),str(tool),'exec')
-print('PASS: original material and license hashes, metadata, menu-only scope, cleanup, manual workflow, Python syntax')
+print('PASS: original material and license hashes, settings, theme, radius, menu-only scope, cleanup, manual workflow, Python syntax')

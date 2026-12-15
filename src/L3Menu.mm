@@ -5,14 +5,19 @@
 #import <math.h>
 #import <string.h>
 
+#import <notify.h>
+#import "L3Settings.h"
+static L3Config cfg;
+static NSHashTable<UIView *> *liveLists;
+extern "C" void L3ConfigurePlatter(void *,double,double);
 extern "C" void *L3CreatePlatter(void);
 static IMP radiusOrig, contentOrig, addedOrig;
 static id ReadObject(id receiver, const char *name);
 static CGFloat Radius(CGRect b) {
-    return CGRectIsEmpty(b) ? 20 : MIN(20.0, .5*MIN(b.size.width,b.size.height));
+    return CGRectIsEmpty(b) ? cfg.radius : MIN(cfg.radius, .5*MIN(b.size.width,b.size.height));
 }
 static CGFloat MenuRadius(UIView *v,SEL cmd) {
-    if (UIAccessibilityIsReduceTransparencyEnabled()) return ((CGFloat(*)(id,SEL))radiusOrig)(v,cmd);
+    if (!cfg.enabled || UIAccessibilityIsReduceTransparencyEnabled()) return ((CGFloat(*)(id,SEL))radiusOrig)(v,cmd);
     return Radius(v.bounds);
 }
 static UIView *Part(UIView *host, const char *name) {
@@ -26,15 +31,125 @@ static UIView *Part(UIView *host, const char *name) {
     return obj;
 }
 static Class listClass;
-static char stateKey, pillKey, lastKey;
+static char stateKey, pillKey, rowKey;
 static IMP layoutOrig, windowOrig, gestureOrig, cellLayoutOrig, highlightOrig, selectedOrig, reuseOrig, onOrig, offOrig;
+
+// Keep UI mutations local and reversible, including reusable cells.
+@interface L3Original : NSObject
+@property(nonatomic,strong) UIColor *color;
+@property(nonatomic,strong) NSHashTable<CALayer *> *horizontal;
+@property(nonatomic,copy) CALayerCornerCurve curve;
+@property(nonatomic) BOOL cleared, rounded, clipped, hiddenByUs;
+@property(nonatomic) CGFloat radius, applied;
+@property(nonatomic) float shadow;
+@property(nonatomic) CGFloat border;
+@end
+@implementation L3Original
+@end
+typedef NSMapTable<UIView *,L3Original *> L3Changes;
+static L3Original *Save(L3Changes *map, UIView *v) {
+    L3Original *o = [map objectForKey:v];
+    if (!o) { o = [L3Original new]; [map setObject:o forKey:v]; }
+    return o;
+}
+static void Clear(L3Changes *map, UIView *v) {
+    UIColor *c = v.backgroundColor;
+    if (!c || [c isEqual:UIColor.clearColor]) return;
+    L3Original *o = Save(map,v);
+    o.color = c; o.cleared = YES;
+    v.backgroundColor = UIColor.clearColor;
+}
+static void Align(L3Changes *map, UIView *v, CGFloat radius, BOOL clip) {
+    L3Original *o = Save(map,v);
+    CALayer *l = v.layer;
+    if (!o.rounded) {
+        o.rounded = YES; o.clipped = v.clipsToBounds; o.radius = l.cornerRadius;
+        o.curve = l.cornerCurve; o.shadow = l.shadowOpacity; o.border = l.borderWidth;
+    }
+    o.applied = radius;
+    if (l.shadowOpacity) l.shadowOpacity = 0;
+    if (l.borderWidth) l.borderWidth = 0;
+    if (l.cornerRadius != radius) l.cornerRadius = radius;
+    if (![l.cornerCurve isEqual:kCACornerCurveCircular]) l.cornerCurve = kCACornerCurveCircular;
+    if (v.clipsToBounds != clip) v.clipsToBounds = clip;
+}
+static void Undo(L3Changes *map) {
+    for (UIView *v in map.keyEnumerator.allObjects) {
+        L3Original *o = [map objectForKey:v];
+        for (CALayer *line in o.horizontal.allObjects) line.hidden = NO;
+        if (o.hiddenByUs && v.hidden) v.hidden = NO;
+        if (o.cleared && [v.backgroundColor isEqual:UIColor.clearColor]) v.backgroundColor = o.color;
+        if (o.rounded) {
+            CALayer *l = v.layer;
+            v.clipsToBounds = o.clipped;
+            if (!l.shadowOpacity) l.shadowOpacity = o.shadow;
+            if (!l.borderWidth) l.borderWidth = o.border;
+            if (l.cornerRadius == o.applied) l.cornerRadius = o.radius;
+            if ([l.cornerCurve isEqual:kCACornerCurveCircular]) l.cornerCurve = o.curve;
+        }
+    }
+    [map removeAllObjects];
+}
+// Some UIKit releases draw the hairline as a standalone layer.
+static void Lines(UIView *v, L3Changes *changes, CGFloat width) {
+    if (width < 40) return;
+    for (CALayer *line in v.layer.sublayers) {
+        if (line.hidden || line.delegate || line.contents || !line.backgroundColor || line.sublayers.count ||
+            ![line isMemberOfClass:CALayer.class] || line.bounds.size.width < width*.48) continue;
+        CGFloat h = line.bounds.size.height;
+        if (h <= 0 || h > 12 || (h <= 1.5 && !cfg.hideSeparators)) continue;
+        L3Original *o = Save(changes,v);
+        if (!o.horizontal) o.horizontal = [NSHashTable weakObjectsHashTable];
+        [o.horizontal addObject:line]; line.hidden = YES;
+    }
+}
+static BOOL Stripe(UIView *v, CGFloat width) {
+    CGFloat h = v.bounds.size.height;
+    if (h <= 0 || h > 16 || v.bounds.size.width < width*.48) return NO;
+    NSString *n = NSStringFromClass(v.class);
+    BOOL divider = [n containsString:@"Separator"] || [n containsString:@"Divider"];
+    BOOL decoration = divider || [v isMemberOfClass:UIView.class] || [v isKindOfClass:UIVisualEffectView.class] ||
+        ([v isKindOfClass:UICollectionReusableView.class] && ![v isKindOfClass:UICollectionViewCell.class]);
+    if (!decoration || (!cfg.hideSeparators && h <= 1.5)) return NO;
+    return !v.isAccessibilityElement && ![v isKindOfClass:UIControl.class];
+}
+static BOOL HasForeground(UIView *v, unsigned depth) {
+    if (!depth || v.isAccessibilityElement || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] ||
+        [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UIScrollView.class] || [v isKindOfClass:UICollectionViewCell.class]) return YES;
+    for (UIView *child in v.subviews) if (HasForeground(child,depth-1)) return YES;
+    return NO;
+}
+static void Suppress(UIView *v, L3Changes *changes) {
+    if (!v.hidden) { Save(changes,v).hiddenByUs = YES; v.hidden = YES; }
+}
+static void RowDecorations(UIView *host, UICollectionViewCell *cell, L3Changes *changes, UIView *pill, unsigned depth) {
+    if (!depth) return;
+    Lines(host,changes,cell.bounds.size.width);
+    for (UIView *v in host.subviews) {
+        if (v == pill || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] ||
+            [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UIScrollView.class]) continue;
+        NSString *name = NSStringFromClass(v.class);
+        BOOL content = v == cell.contentView || [name containsString:@"CellContentView"];
+        BOOL paint = v == cell.selectedBackgroundView || v == cell.backgroundView || [name containsString:@"Highlight"] ||
+            [name containsString:@"Selection"] || [name containsString:@"Background"] || [v isKindOfClass:UIVisualEffectView.class] ||
+            ([v isMemberOfClass:UIView.class] && v.bounds.size.width >= cell.bounds.size.width*.8 && v.bounds.size.height >= cell.bounds.size.height*.7);
+        if (!content && (Stripe(v,cell.bounds.size.width) || (cfg.pill && paint)) && !HasForeground(v,7)) {
+            Suppress(v,changes); continue;
+        }
+        if (cfg.pill && (paint || content)) Clear(changes,v);
+        RowDecorations(v,cell,changes,pill,depth-1);
+    }
+}
 
 @interface L3MenuState : NSObject
 @property(nonatomic,strong) UIView *glass;
 @property(nonatomic,strong) NSHashTable<UIView *> *muted;
-@property(nonatomic,strong) UIColor *background;
-@property(nonatomic,copy) CALayerCornerCurve curve;
-@property(nonatomic) CGFloat radius, applied;
+@property(nonatomic,strong) L3Changes *changes;
+@property(nonatomic,weak) UIView *list, *litCell;
+@property(nonatomic,weak) UIGestureRecognizer *tracker;
+@property(nonatomic,strong) NSHashTable<UIGestureRecognizer *> *watched;
+@property(nonatomic,strong) NSHashTable<UICollectionViewCell *> *rows;
+- (void)track:(UIGestureRecognizer *)gesture;
 @property(nonatomic) BOOL styled, pending, iconLogged;
 @property(nonatomic) NSInteger route;
 @property(nonatomic,strong) UIView *light;
@@ -43,8 +158,12 @@ static IMP layoutOrig, windowOrig, gestureOrig, cellLayoutOrig, highlightOrig, s
 @property(nonatomic,weak) UIView *active;
 @property(nonatomic) BOOL busy;
 @end
-@implementation L3MenuState
-@end
+static void Observe(L3MenuState *s,UIView *v);
+static void SyncCell(UICollectionViewCell *cell);
+static void ResetRow(UICollectionViewCell *cell) {
+    Undo(objc_getAssociatedObject(cell,&rowKey));
+    objc_setAssociatedObject(cell,&rowKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 static L3MenuState *State(UIView *list) {
     return objc_getAssociatedObject(list, &stateKey);
@@ -63,30 +182,33 @@ static void Fade(UIView *v, BOOL show, double inTime, double outTime) {
                           delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ v.alpha = alpha; } completion:nil];
 }
-static BOOL ContainsContent(UIView *v,unsigned depth) {
-    if (!depth || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UIScrollView.class] ||
-        [v isKindOfClass:UICollectionReusableView.class] || [v isKindOfClass:UILabel.class] ||
-        [v isKindOfClass:listClass] || v.isAccessibilityElement) return YES;
-    for (UIView *child in v.subviews)
-        if (ContainsContent(child,depth-1)) return YES;
-    return NO;
-}
-// Visit only the background branches. An effect hosting menu content must stay visible.
+// Walk only the active menu; never hide a branch containing real controls.
 static void Collect(UIView *v, UIView *list, L3MenuState *s, UIView *bg, UIView *obscuring,
                     NSMutableSet<UIView *> *found, unsigned depth) {
     if (!depth || v == s.glass || v == s.light || [v isKindOfClass:listClass] ||
-        [v isKindOfClass:UIControl.class] || [v isKindOfClass:UIScrollView.class] ||
-        [v isKindOfClass:UICollectionReusableView.class]) return;
-    BOOL named = v == bg || v == obscuring;
-    BOOL effect = [v isKindOfClass:UIVisualEffectView.class];
-    BOOL backing = [NSStringFromClass(v.class) isEqualToString:@"_UIVisualEffectBackdropView"];
-    if (named || effect || backing) {
-        CGRect r = [v convertRect:v.bounds toView:list];
-        CGRect overlap = CGRectIntersection(list.bounds,r);
-        if (named || (overlap.size.width >= list.bounds.size.width*.85 && overlap.size.height >= list.bounds.size.height*.85)) {
-            if (!ContainsContent(v,10)) { [found addObject:v]; return; }
-        }
+        [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class]) return;
+    if ([v isKindOfClass:UICollectionViewCell.class]) {
+        if ([v isKindOfClass:NSClassFromString(@"_UIContextMenuCell")]) SyncCell((UICollectionViewCell *)v);
+        return;
     }
+    if (Stripe(v,list.bounds.size.width) && !HasForeground(v,8)) { [found addObject:v]; return; }
+    NSString *name = NSStringFromClass(v.class);
+    BOOL named = v == bg || v == obscuring || [name isEqualToString:@"_UICutoutShadowView"];
+    BOOL effect = [v isKindOfClass:UIVisualEffectView.class] || [name isEqualToString:@"_UIVisualEffectBackdropView"] ||
+        [name containsString:@"MaterialView"] || [name containsString:@"BackgroundView"];
+    CGRect r = [v convertRect:v.bounds toView:list];
+    CGRect b = list.bounds;
+    BOOL fills = fabs(r.origin.x-b.origin.x)<1 && fabs(r.origin.y-b.origin.y)<1 &&
+        fabs(r.size.width-b.size.width)<1 && fabs(r.size.height-b.size.height)<1;
+    if (named || (effect && r.size.width >= b.size.width*.85 && r.size.height >= b.size.height*.85)) {
+        if (!HasForeground(v,10)) { [found addObject:v]; return; }
+    }
+    if (fills || named || [v isKindOfClass:UICollectionView.class]) {
+        Clear(s.changes,v);
+        if (fills) Align(s.changes,v,Radius(b),YES);
+    }
+    Lines(v,s.changes,b.size.width);
+    if ([v isKindOfClass:UICollectionView.class]) Observe(s,v);
     for (UIView *child in v.subviews) Collect(child,list,s,bg,obscuring,found,depth-1);
 }
 static void Reconcile(L3MenuState *s, NSSet<UIView *> *found) {
@@ -100,37 +222,50 @@ static void Reconcile(L3MenuState *s, NSSet<UIView *> *found) {
         [s.muted addObject:v]; v.hidden = YES;
     }
 }
-static void Restore(UIView *list,L3MenuState *s) {
+static void Restore(L3MenuState *s) {
     Reconcile(s,nil);
-    if (s.styled) {
-        if (list.layer.cornerRadius == s.applied) list.layer.cornerRadius = s.radius;
-        if ([list.layer.cornerCurve isEqual:kCACornerCurveCircular]) list.layer.cornerCurve = s.curve;
-        if ([list.backgroundColor isEqual:UIColor.clearColor]) list.backgroundColor = s.background;
-        s.styled = NO;
-    }
+    Undo(s.changes); s.styled = NO;
     [s.glass removeFromSuperview]; s.glass = nil;
+}
+static void Detach(UIView *list,L3MenuState *s) {
+    if (!s) return;
+    s.busy = YES;
+    for (UIGestureRecognizer *g in s.watched.allObjects) [g removeTarget:s action:@selector(track:)];
+    Restore(s);
+    for (UICollectionViewCell *cell in s.rows.allObjects) {
+        ResetRow(cell); [cell setNeedsLayout]; [cell.contentView setNeedsLayout];
+    }
+    [s.light removeFromSuperview]; s.light = nil; s.spot = nil;
+    for (UIView *pill in s.pills.allObjects) {
+        [pill.layer removeAllAnimations]; pill.alpha = 0; [pill removeFromSuperview];
+    }
+    objc_setAssociatedObject(list,&stateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void Refresh(UIView *list) {
     if (!NSThread.isMainThread) return;
     L3MenuState *s = State(list);
     if (s.busy) return;
-    if (!list.window) {
-        if (!s) return;
-        s.busy = YES;
-        Restore(list,s);
-        [s.light removeFromSuperview]; s.light = nil; s.spot = nil;
-        for (UIView *pill in s.pills.allObjects) {
-            [pill.layer removeAllAnimations]; pill.alpha = 0; [pill removeFromSuperview];
-        }
-        objc_setAssociatedObject(list, &stateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (list.window) [liveLists addObject:list];
+    if (!list.window || !cfg.enabled) {
+        Detach(list,s);
+        if (!list.window) [liveLists removeObject:list];
         return;
     }
     if (!s) {
         s = [L3MenuState new]; s.pills = [NSHashTable weakObjectsHashTable];
+        s.list = list;
+        s.changes = [NSMapTable weakToStrongObjectsMapTable];
+        s.watched = [NSHashTable weakObjectsHashTable];
+        s.rows = [NSHashTable weakObjectsHashTable];
         s.muted = [NSHashTable weakObjectsHashTable];
         objc_setAssociatedObject(list,&stateKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     s.busy = YES;
+    Observe(s,list);
+    for (UIView *parent = list.superview; parent && parent != list.window; parent = parent.superview) {
+        if ([NSStringFromClass(parent.class) containsString:@"ContextMenu"]) Observe(s,parent);
+        if ([parent isKindOfClass:NSClassFromString(@"_UIContextMenuView")]) break;
+    }
     CGRect b = list.bounds;
     if (s.light) { s.light.frame = b; s.light.layer.cornerRadius = Radius(b); }
     BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
@@ -141,22 +276,26 @@ static void Refresh(UIView *list) {
         if (glass && glass.superview != list) [list insertSubview:glass atIndex:0];
         if (glass && list.subviews.firstObject != glass) [list sendSubviewToBack:glass];
         if (glass && !CGRectEqualToRect(glass.frame,b)) glass.frame = b;
+        if (glass) L3ConfigurePlatter((__bridge void *)glass,Radius(b),cfg.transparency);
         [glass layoutIfNeeded];
         if (glass.window == list.window && glass.superview == list && !glass.hidden && glass.alpha > 0) {
-            if (!s.styled) {
-                s.background = list.backgroundColor; s.radius = list.layer.cornerRadius;
-                s.curve = list.layer.cornerCurve; s.styled = YES;
-            }
-            s.applied = Radius(b);
-            if (list.layer.cornerRadius != s.applied) list.layer.cornerRadius = s.applied;
-            if (![list.layer.cornerCurve isEqual:kCACornerCurveCircular]) list.layer.cornerCurve = kCACornerCurveCircular;
-            if (![list.backgroundColor isEqual:UIColor.clearColor]) list.backgroundColor = UIColor.clearColor;
+            s.styled = YES;
+            Clear(s.changes,list);
+            Align(s.changes,list,Radius(b),NO);
             UIView *bg = Part(list,"bgView"), *obscuring = Part(list,"obscuringMaterialView");
             NSMutableSet *found = [NSMutableSet set];
-            for (UIView *v in list.subviews) Collect(v,list,s,bg,obscuring,found,5);
+            Lines(list,s.changes,b.size.width);
+            for (UIView *v in list.superview.subviews) {
+                if (![NSStringFromClass(v.class) isEqualToString:@"_UICutoutShadowView"] || HasForeground(v,8)) continue;
+                CGRect shadow = [v convertRect:v.bounds toView:list];
+                if (CGRectContainsRect(shadow,CGRectInset(b,1,1)) && shadow.size.width <= b.size.width+96 &&
+                    shadow.size.height <= b.size.height+96) [found addObject:v];
+            }
+            for (UIView *v in list.subviews) Collect(v,list,s,bg,obscuring,found,10);
             Reconcile(s,found);
-        } else Restore(list,s);
-    } else Restore(list,s);
+        } else Restore(s);
+    } else Restore(s);
+    if (s.light && list.subviews.lastObject != s.light) [list bringSubviewToFront:s.light];
     NSInteger route = s.styled ? (s.muted.count ? 1 : 2) : (reduced ? 3 : 4);
     if (route != s.route) {
         s.route = route;
@@ -190,20 +329,11 @@ static id ReadObject(id receiver, const char *name) {
     if (!m || method_getNumberOfArguments(m) != 2 || method_getTypeEncoding(m)[0] != '@') return nil;
     return ((id(*)(id,SEL))objc_msgSend)(receiver,sel);
 }
-static void Gesture(UIView *menu, SEL cmd, UIGestureRecognizer *g) {
-    ((void(*)(id,SEL,id))gestureOrig)(menu,cmd,g);
-    if (![g isKindOfClass:UIGestureRecognizer.class]) return;
-    UIView *list = ReadObject(menu,"currentListView");
-    L3MenuState *last = objc_getAssociatedObject(menu,&lastKey);
-    L3MenuState *s = [list isKindOfClass:listClass] ? State(list) : nil;
-    BOOL tracking = (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged)
-        && g.numberOfTouches && s && list.window;
-    if (last != s || !tracking) Fade(last.light, NO, .16, .34);
-    if (!tracking) {
-        objc_setAssociatedObject(menu,&lastKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
+static void Spot(L3MenuState *s, CGPoint p) {
+    UIView *list = s.list;
+    if (!cfg.glow || !list.window || !isfinite(p.x) || !isfinite(p.y) || !CGRectContainsPoint(CGRectInset(list.bounds,-20,-20),p)) {
+        Fade(s.light,NO,.12,.28); return;
     }
-    if (last != s) objc_setAssociatedObject(menu,&lastKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!s.light) {
         UIView *v = Decoration(); v.frame = list.bounds; v.clipsToBounds = YES;
         v.layer.cornerRadius = Radius(list.bounds); v.layer.cornerCurve = kCACornerCurveCircular;
@@ -217,12 +347,53 @@ static void Gesture(UIView *menu, SEL cmd, UIGestureRecognizer *g) {
         s.light = v; s.spot = spot;
         [list addSubview:v];
     }
-    CGPoint p = [g locationInView:s.light];
-    if (!isfinite(p.x) || !isfinite(p.y)) return;
+    if (list.subviews.lastObject != s.light) [list bringSubviewToFront:s.light];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    s.spot.position = p;
+    s.spot.position = [list convertPoint:p toView:s.light];
     [CATransaction commit];
-    Fade(s.light,YES,.16,.34);
+    Fade(s.light,YES,.12,.28);
+}
+@implementation L3MenuState
+- (void)track:(UIGestureRecognizer *)g {
+    UIView *list = self.list;
+    if (!list || State(list) != self || !cfg.glow) return;
+    if (g.state != UIGestureRecognizerStateBegan && g.state != UIGestureRecognizerStateChanged) {
+        if (self.tracker == g) { self.tracker = nil; Fade(self.light,NO,.12,.28); }
+        return;
+    }
+    if (list.hidden || list.alpha < .01 || !list.window) return;
+    CGPoint p = [g locationInView:list];
+    self.tracker = g;
+    Spot(self,p);
+}
+@end
+// Observe only recognizers already attached to the menu. Never compete for input.
+static void Observe(L3MenuState *s, UIView *view) {
+    if (!cfg.glow) return;
+    for (UIGestureRecognizer *g in view.gestureRecognizers) {
+        if ([s.watched containsObject:g]) continue;
+        if (![g isKindOfClass:UIPanGestureRecognizer.class] && ![g isKindOfClass:UILongPressGestureRecognizer.class] &&
+            ![NSStringFromClass(g.class) containsString:@"Selection"]) continue;
+        [s.watched addObject:g];
+        [g addTarget:s action:@selector(track:)];
+    }
+}
+static void Gesture(UIView *menu, SEL cmd, UIGestureRecognizer *g) {
+    ((void(*)(id,SEL,id))gestureOrig)(menu,cmd,g);
+    if (!cfg.enabled || !cfg.glow || ![g isKindOfClass:UIGestureRecognizer.class]) return;
+    UIView *list = Part(menu,"currentListView");
+    if ([list isKindOfClass:listClass]) { [State(list) track:g]; return; }
+    for (UIView *candidate in liveLists.allObjects)
+        if ([candidate isDescendantOfView:menu]) [State(candidate) track:g];
+}
+static void CellGlow(L3MenuState *s, UIView *cell, BOOL on) {
+    if (!cfg.glow || !s || s.tracker) return;
+    if (on) {
+        s.litCell = cell;
+        Spot(s,[cell convertPoint:CGPointMake(CGRectGetMidX(cell.bounds),CGRectGetMidY(cell.bounds)) toView:s.list]);
+    } else if (cell == s.litCell) {
+        s.litCell = nil; Fade(s.light,NO,.12,.28);
+    }
 }
 
 static L3MenuState *Owner(UIView *cell) {
@@ -277,7 +448,19 @@ static void ContentLayout(UIView *row,SEL cmd) {
 static void Pill(UICollectionViewCell *cell, BOOL show) {
     UIView *pill = objc_getAssociatedObject(cell,&pillKey);
     L3MenuState *s = Owner(cell);
-    if (!s || !cell.window || !show) {
+    if (!cell) return;
+    if (s && s.list.window && cell.window) {
+        [s.rows addObject:cell];
+        L3Changes *map = objc_getAssociatedObject(cell,&rowKey);
+        if (!map) {
+            map = [NSMapTable weakToStrongObjectsMapTable];
+            objc_setAssociatedObject(cell,&rowKey,map,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (cfg.pill) Clear(map,cell);
+        RowDecorations(cell,cell,map,pill,7);
+        CellGlow(s,cell,show);
+    }
+    if (!cfg.pill || !s || !cell.window || !show) {
         Fade(pill, NO, .08, .20); return;
     }
     UIView *host = cell.contentView;
@@ -308,6 +491,8 @@ static void SelectCell(UICollectionViewCell *cell,SEL cmd,BOOL value) {
 static void Reuse(UICollectionViewCell *cell, SEL cmd) {
     L3MenuState *s = Owner(cell);
     if (s.active == cell) s.active = nil;
+    CellGlow(s,cell,NO); ResetRow(cell);
+    [s.rows removeObject:cell];
     ((void(*)(id,SEL))reuseOrig)(cell,cmd);
     UIView *pill = objc_getAssociatedObject(cell,&pillKey);
     [pill.layer removeAllAnimations]; [pill removeFromSuperview];
@@ -352,6 +537,16 @@ static void Install(Class cls,SEL sel,char argument,IMP next,IMP *saved) {
 static void Setup(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        liveLists = [NSHashTable weakObjectsHashTable];
+        cfg = L3ReadConfig();
+        static int token;
+        notify_register_dispatch(L3_NOTIFY,&token,dispatch_get_main_queue(),^(int) {
+            cfg = L3ReadConfig();
+            for (UIView *list in liveLists.allObjects) {
+                Detach(list,State(list));
+                [list setNeedsLayout];
+            }
+        });
         listClass = NSClassFromString(@"_UIContextMenuListView");
         if (![listClass isSubclassOfClass:UIView.class] || !Matches(listClass,@selector(layoutSubviews),0)
             || !Matches(listClass,@selector(didMoveToWindow),0)) return;
