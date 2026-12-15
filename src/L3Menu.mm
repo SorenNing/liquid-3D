@@ -92,12 +92,16 @@ static void Undo(L3Changes *map) {
 }
 // Some UIKit releases draw the hairline as a standalone layer.
 static void Lines(UIView *v, L3Changes *changes, CGFloat width) {
-    if (width < 40) return;
+    if (width < 40 || (!cfg.hideSeparators && !cfg.pill)) return;
     for (CALayer *line in v.layer.sublayers) {
-        if (line.hidden || line.delegate || line.contents || !line.backgroundColor || line.sublayers.count ||
+        if (line.hidden || line.delegate || line.contents || !line.backgroundColor || line.sublayers.count || line.mask ||
             ![line isMemberOfClass:CALayer.class] || line.bounds.size.width < width*.48) continue;
         CGFloat h = line.bounds.size.height;
-        if (h <= 0 || h > 12 || (h <= 1.5 && !cfg.hideSeparators)) continue;
+        if (h <= 0 || h > 44) continue;
+        BOOL hairline = h <= 1.5 && cfg.hideSeparators;
+        BOOL groupBar = cfg.pill && h >= 12 && (v.backgroundColor || line.cornerRadius > 0 ||
+            [NSStringFromClass(v.class) containsString:@"Background"] || [NSStringFromClass(v.class) containsString:@"Decoration"]);
+        if (!hairline && !groupBar) continue;
         L3Original *o = Save(changes,v);
         if (!o.horizontal) o.horizontal = [NSHashTable weakObjectsHashTable];
         [o.horizontal addObject:line]; line.hidden = YES;
@@ -208,6 +212,10 @@ static void Collect(UIView *v, UIView *list, L3MenuState *s, UIView *bg, UIView 
         if (fills) Align(s.changes,v,Radius(b),YES);
     }
     Lines(v,s.changes,b.size.width);
+    // These native decoration/backdrop hosts never carry menu controls.
+    if ((named || effect || fills) && [v.superview isKindOfClass:UIView.class] && !HasForeground(v,10)) {
+        [found addObject:v]; return;
+    }
     if ([v isKindOfClass:UICollectionView.class]) Observe(s,v);
     for (UIView *child in v.subviews) Collect(child,list,s,bg,obscuring,found,depth-1);
 }
@@ -284,6 +292,27 @@ static void Refresh(UIView *list) {
             Align(s.changes,list,Radius(b),NO);
             UIView *bg = Part(list,"bgView"), *obscuring = Part(list,"obscuringMaterialView");
             NSMutableSet *found = [NSMutableSet set];
+            UIView *menu = nil;
+            for (UIView *parent = list.superview; parent && parent != list.window; parent = parent.superview) {
+                if ([parent isKindOfClass:NSClassFromString(@"_UIContextMenuView")]) { menu = parent; break; }
+            }
+            if (menu) {
+                for (UIView *v in menu.subviews) {
+                    if (v == list || [v isKindOfClass:listClass] || [list isDescendantOfView:v]) continue;
+                    // Preserve system controls and any user-added views in the menu host.
+                    if (HasForeground(v,10) || (v.bounds.size.width > list.bounds.size.width * 1.6 && v.bounds.size.height > list.bounds.size.height * 1.6)) continue;
+                    NSString *name = NSStringFromClass(v.class);
+                    BOOL outerMat = [v isKindOfClass:UIVisualEffectView.class] || v == obscuring ||
+                        [name containsString:@"Material"] || [name containsString:@"Background"] || [name containsString:@"Backdrop"] ||
+                        [name isEqualToString:@"_UICutoutShadowView"] || [name containsString:@"Platter"];
+                    if (!outerMat) continue;
+                    CGRect r = [v convertRect:v.bounds toView:list];
+                    // Do not hide sibling overlays or input views belonging to another menu.
+                    if (![v isDescendantOfView:menu.superview] || [v isKindOfClass:UIControl.class]) continue;
+                    CGRect expanded = CGRectInset(r,-32,-32);
+                    if (CGRectIntersectsRect(expanded,b)) [found addObject:v];
+                }
+            }
             Lines(list,s.changes,b.size.width);
             for (UIView *v in list.superview.subviews) {
                 if (![NSStringFromClass(v.class) isEqualToString:@"_UICutoutShadowView"] || HasForeground(v,8)) continue;
@@ -415,8 +444,15 @@ static void ContentLayout(UIView *row,SEL cmd) {
     if (!Visible(icon)) {
         UIView *candidate = Part(row,"trailingImageView");
         if (![candidate isKindOfClass:UIImageView.class] || !((UIImageView *)candidate).image ||
-            candidate.bounds.size.width < 14 || Visible(Part(row,"accessoryButton"))) return;
+            candidate.bounds.size.width < 14 || candidate.bounds.size.width > 48 ||
+            candidate.bounds.size.height < 14 || candidate.bounds.size.height > 48 ||
+            Visible(Part(row,"accessoryButton"))) return;
         icon = candidate;
+    }
+    // Don't separate a presentation-owned right icon from an inline symbol label.
+    if ([title isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)title;
+        if (label.attributedText.length && [label.attributedText attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL]) return;
     }
     if (!Visible(icon) || !Visible(title) || icon == title || [icon isDescendantOfView:title] ||
         [title isDescendantOfView:icon] || [icon isKindOfClass:UIControl.class] ||
@@ -464,6 +500,7 @@ static void Pill(UICollectionViewCell *cell, BOOL show) {
         Fade(pill, NO, .08, .20); return;
     }
     UIView *host = cell.contentView;
+    if (!host) return;
     if (host.bounds.size.width <= 12 || host.bounds.size.height <= 5) return;
     if (!pill) {
         pill = Decoration(); pill.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:.14];

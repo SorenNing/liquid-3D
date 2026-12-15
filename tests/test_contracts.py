@@ -69,4 +69,7 @@ assert workflow.split('on:\n',1)[1].startswith('  workflow_dispatch:\n')
 assert not re.search(r'^  (push|pull_request|schedule):',workflow,re.M)
 for tool in (p/'tools').glob('*.py'):
     compile(tool.read_text(),str(tool),'exec')
+assert 'static func shadowImage' in glass and 'layer.masksToBounds = true' in glass
+assert 'NSA' + 'ttachmentAttributeName' not in glass
+assert 'NSA' + 'ttachmentAttributeName' in menu and 'menu.subviews' in menu
 print('PASS: original material and license hashes, settings, theme, radius, menu-only scope, cleanup, manual workflow, Python syntax')

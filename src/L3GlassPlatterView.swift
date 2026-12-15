@@ -18,7 +18,7 @@ public final class L3GlassPlatterView: UIView {
     private let edgeGlowLayer = CALayer()
     private var edgeKey: [CGFloat]?
     private var shadowKey: [CGFloat]?
-    public var cornerRadius: CGFloat = 0 {
+    public var cornerRadius: CGFloat = 20 {
         didSet { if cornerRadius != oldValue { setNeedsLayout() } }
     }
     public var usesContinuousCorners = false {
@@ -58,9 +58,12 @@ public final class L3GlassPlatterView: UIView {
         updateFill()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        platter.frame = bounds
         let radius = min(max(cornerRadius, 0), min(bounds.width, bounds.height) / 2)
-        platter.layer.cornerCurve = usesContinuousCorners ? .continuous : .circular
+        layer.cornerRadius = radius
+        layer.cornerCurve = .circular
+        layer.masksToBounds = true
+        platter.frame = bounds
+        platter.layer.cornerCurve = .circular
         platter.layer.cornerRadius = radius
         updateEdges()
         updateShadow()
@@ -149,11 +152,14 @@ public final class L3GlassPlatterView: UIView {
         let offset: CGFloat = 8.03
         let margin = (sigma * 3 + offset).rounded(.up)
         shadowLayer.frame = bounds.insetBy(dx: -margin, dy: -margin)
-        // Cut out the body; the shadow is outside the material mask.
-        let outside = UIBezierPath(rect: shadowLayer.bounds)
-        outside.append(UIBezierPath(roundedRect: shadowLayer.bounds.insetBy(dx: margin, dy: margin), cornerRadius: cornerRadius))
+        // Use the actual bounds, with circle corners shared by material and shadow.
+        let outer = shadowLayer.bounds
+        let body = outer.insetBy(dx: margin, dy: margin)
+        let corner = min(max(cornerRadius, 0), min(body.width, body.height) / 2)
+        let outside = UIBezierPath(rect: outer)
+        outside.append(UIBezierPath(roundedRect: body, cornerRadius: corner))
         let mask = CAShapeLayer()
-        mask.frame = shadowLayer.bounds
+        mask.frame = outer
         mask.path = outside.cgPath
         mask.fillRule = .evenOdd
         shadowLayer.mask = mask
