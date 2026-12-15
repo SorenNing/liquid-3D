@@ -1,0 +1,10 @@
+Package: com.ning.liquid3d
+Name: liquid 3D
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: iOS 原生长按菜单玻璃材质、跟手高光与选中胶囊。
+Depends: mobilesubstrate, firmware (>= 17.0)
+Section: Tweaks
+Maintainer: Ning
+Author: Ning
+Tag: purpose::extension
