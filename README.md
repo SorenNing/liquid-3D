@@ -2,16 +2,14 @@
 
 Ning · iOS 17+ · `com.ning.liquid3d`
 
-给 SpringBoard 和 App 的 UIKit 长按菜单换背景材质，保留系统生成的菜单、圆角、行布局、预览、动作与转场。选中行附加胶囊；滑动时用菜单原有手势坐标更新径向高光。两个装饰视图均不参与触摸命中。
+SpringBoard 和 App 中的 UIKit 长按菜单。底托圆角 20pt，小于 40pt 的短边按一半封顶。操作图标放在左侧，默认距左侧 16pt，图文间隔 12pt；给勾选标记和附件留位。无法可靠识别或可用空间不足时不调整该行。保留 UIKit 原菜单、行高、预览、手势、动作和转场。
 
-## 材质边界
+## 0.1.1
 
-`Vendor/GlassPlatter` 固定为 [GlassPlatter df6eca8](https://github.com/ning682/GlassPlatter/tree/df6eca8f00abcdd078b1aafc431223388558f706) 的原始 Swift 文件、LICENSE 与 NOTICE。`src/L3Material.swift` 从未上屏的实例只取 `UIBlurEffect`（systemChromeMaterialLight），不挂入横向胶囊、不复制描边和阴影，不覆盖菜单的深浅色环境。`src/L3Menu.mm` 在现有背景视图上替换 effect，退出时如果仍是插件材质则还原。
-
-仅匹配列表直接子视图或一层普通 UIView 容器中唯一、可见且覆盖列表的模糊视图。开启降低透明度、背景不匹配或存在歧义时保留系统样式。非 UIKit 自绘菜单不在目标范围内。
+- 插入独立的非交互玻璃底托，在入窗、布局和新增子视图后检查位置。只隐藏识别为纯背景的视图，离窗恢复。开启降低透明度时不替换底材。高光与选中胶囊不再依赖模糊视图匹配。
+- `Vendor/GlassPlatter` 保存 [GlassPlatter df6eca8](https://github.com/ning682/GlassPlatter/tree/df6eca8f00abcdd078b1aafc431223388558f706) 的原始文件与许可证。编译使用 `src/L3GlassPlatterView.swift`，来自 LiquidNotification27 8cbbb68 中的圆角矩形适配，保留 systemChromeMaterialLight、明暗边与投影。没有导入通知逻辑。
+- 日志 `[Liquid3D]` 记录初始化、底托状态、隐藏背景数量和图标布局命中，不采集菜单文字。`platter-no-background` 表示底托挂载但未隐藏系统背景，需检查遮挡或双层模糊。
 
 ## 验证
 
-`make check` 仅检查源码约束和原始文件哈希。仅手动工作流可请求 Xcode 双架构打包，推送不触发构建。分别验证普通无根 arm64 与 RootHide arm64e 的切片、安装路径、依赖和签名。
-
-真机验收：桌面和 App 内长按，确认大小与图文未动，滑过多行、打开二级菜单、取消并重开，检查跟手光斑、胶囊消退和动作只执行一次。另查深色模式文字对比度、降低透明度回退和原生选中底色是否叠加。静态检查不代表设备已命中。
+`make check` 检查源码、原件哈希及布局算例，不触发构建。Xcode 双架构打包仅支持手动工作流。真机需检查桌面和 App 长按、暗色对比度、带勾选和子菜单的行、手指滑动、取消及重新打开。静态检查不代表设备已命中。

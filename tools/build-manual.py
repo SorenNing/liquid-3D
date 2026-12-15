@@ -49,7 +49,7 @@ def main():
         swift += ['-framework', framework]
     if args.scheme == 'roothide':
         swift += ['-L' + str(P / 'packaging/stubs'), '-Xlinker', '-needed-lroothide']
-    run(swift + [P / 'Vendor/GlassPlatter/GlassPlatterView.swift', P / 'src/L3Material.swift', obj, '-o', dest])
+    run(swift + [P / 'src/L3GlassPlatterView.swift', P / 'src/L3Material.swift', obj, '-o', dest])
     run(['codesign', '--force', '--sign', '-', '--timestamp=none', dest])
     run(['codesign', '--verify', '--strict', dest])
     shutil.copyfile(P / 'src/Filter.plist', dylibs / 'Liquid3D.plist')

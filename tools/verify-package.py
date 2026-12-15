@@ -101,7 +101,7 @@ def verify(deb, scheme):
     require(control.get('Architecture') == ('iphoneos-arm64' if scheme == 'rootless' else 'iphoneos-arm64e'), 'Wrong architecture')
     require(control.get('Name') == 'liquid 3D' and control.get('Package') == 'com.ning.liquid3d', 'Wrong package identity')
     require(control.get('Author') == 'Ning' and control.get('Maintainer') == 'Ning', 'Wrong authorship')
-    require(control.get('Version') == '0.1.0', 'Wrong version')
+    require(control.get('Version') == '0.1.1', 'Wrong version')
     depends = 'mobilesubstrate, firmware (>= 17.0)' + (', roothide (>= 0.0.1)' if scheme == 'roothide' else '')
     require(control.get('Depends') == depends and int(control.get('Installed-Size', '0')) > 0, 'Wrong dependencies or size')
     prefix = 'var/jb/' if scheme == 'rootless' else ''
@@ -116,7 +116,7 @@ def verify(deb, scheme):
     require(plistlib.loads(files[base + '.plist']) == {'Filter': {'Bundles': ['com.apple.springboard', 'com.apple.UIKit']}}, 'Wrong process filter')
     require(modes[path] & 0o111, 'Dylib not executable')
     binary = files[path]
-    for marker in (b'L3CopyMaterial', b'GlassPlatterView', b'_UIContextMenuListView', b'_UIContextMenuCell', b'_handleSelectionGesture:'):
+    for marker in (b'L3CreatePlatter', b'L3GlassPlatterView', b'_UIContextMenuCellContentView', b'_clampedCornerRadius', b'_UIContextMenuListView', b'_UIContextMenuCell', b'_handleSelectionGesture:'):
         require(marker in binary, 'Missing native menu integration')
     info = macho(binary, scheme)
     require(platform.system() == 'Darwin', 'Strict codesign verification requires macOS')
