@@ -65,6 +65,8 @@ public final class L3GlassPlatterView: UIView {
         platter.frame = bounds
         platter.layer.cornerCurve = .circular
         platter.layer.cornerRadius = radius
+        // Keep the material in the rounded body. A square effect superlayer must not show at the corners.
+        platter.layer.masksToBounds = true
         updateEdges()
         updateShadow()
         CATransaction.commit()

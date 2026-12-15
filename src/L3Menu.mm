@@ -449,12 +449,25 @@ static void ContentLayout(UIView *row,SEL cmd) {
             Visible(Part(row,"accessoryButton"))) return;
         icon = candidate;
     }
-    // Don't separate a presentation-owned right icon from an inline symbol label.
-    if ([title isKindOfClass:UILabel.class]) {
-        UILabel *label = (UILabel *)title;
-        if (label.attributedText.length && [label.attributedText attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL]) return;
+    if (!Visible(title) || ([title isKindOfClass:UILabel.class] && (((UILabel *)title).attributedText.length &&
+        [((UILabel *)title).attributedText attribute:NSAttachmentAttributeName atIndex:0 effectiveRange:NULL]))) return;
+    // Report the real cell/icon carrier instead of moving a private image inside a label.
+    if (!Visible(icon)) {
+        for (UIView *v = row; v && v != row.superview; v = v.superview) {
+            for (UIView *child in v.subviews) {
+                if (![child isKindOfClass:UIImageView.class] || child.hidden || child.alpha < .01) continue;
+                if (Visible(Part(child,"accessoryButton")) || Visible(Part(child,"securePasteButtonSlotView"))) continue;
+                if (!s.iconLogged) {
+                    s.iconLogged = YES;
+                    NSLog(@"[Liquid3D] icon-unmapped carrier=%@ host=%@ label=%@ title=%@",
+                        NSStringFromClass(child.class), NSStringFromClass(child.superview.class),
+                        NSStringFromClass(title.class), NSStringFromClass(v.class));
+                }
+                return;
+            }
+        }
     }
-    if (!Visible(icon) || !Visible(title) || icon == title || [icon isDescendantOfView:title] ||
+    if (!Visible(icon) || icon == title || [icon isDescendantOfView:title] ||
         [title isDescendantOfView:icon] || [icon isKindOfClass:UIControl.class] ||
         !CGAffineTransformIsIdentity(icon.transform) || !CGAffineTransformIsIdentity(title.transform)) return;
     if ([icon isKindOfClass:UIImageView.class] && !((UIImageView *)icon).image) return;

@@ -72,4 +72,5 @@ for tool in (p/'tools').glob('*.py'):
 assert 'static func shadowImage' in glass and 'layer.masksToBounds = true' in glass
 assert 'NSA' + 'ttachmentAttributeName' not in glass
 assert 'NSA' + 'ttachmentAttributeName' in menu and 'menu.subviews' in menu
+assert 'icon-unmapped carrier=' in menu and 'platter.layer.masksToBounds = true' in glass
 print('PASS: original material and license hashes, settings, theme, radius, menu-only scope, cleanup, manual workflow, Python syntax')
