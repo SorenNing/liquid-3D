@@ -264,8 +264,9 @@ public final class L3GlassPlatterView: UIView {
                     normalY = sy
                 }
                 if distance < -56 || distance > 3 { continue }
-                let side = pow(normalX * normalX, 3)
-                let vertical = pow(normalY * normalY, 0.8)
+                let nx2 = normalX * normalX
+                let side = nx2 * nx2 * nx2
+                let vertical: CGFloat = normalY == 0 ? 0 : (normalX == 0 ? 1 : pow(normalY * normalY, 0.8))
                 var shadeAlpha: CGFloat = 0
                 var glowLevel: CGFloat = 0
                 let inside = ngRimCoverage(distance, normalX: normalX, normalY: normalY)
@@ -279,7 +280,7 @@ public final class L3GlassPlatterView: UIView {
                     if normalY < 0 {
                         shadeAlpha += 0.016 * exp(-pow((depth - 33) / 18, 2)) * normalY * normalY * inside
                     }
-                    shadeAlpha += 0.021 * exp(-pow(depth / 35, 2)) * normalX * normalX * inside
+                    if normalX != 0 { shadeAlpha += 0.021 * exp(-pow(depth / 35, 2)) * normalX * normalX * inside }
                 }
                 let offset = (y * width + x) * 4
                 let shadeByte = UInt8(min(max(shadeAlpha, 0), 1) * 255)
@@ -318,12 +319,23 @@ public final class L3GlassPlatterView: UIView {
             return Float(norm * exp(-0.5 * d * d))
         }
         var line = [Float](repeating: 0, count: width)
-        var coverage = [Float](repeating: 0, count: height * width)
+        let slots = min(height, weights.count)
+        var coverage = [Float](repeating: 0, count: slots * width)
+        var bytes = [UInt8](repeating: 0, count: height * width * 4)
         let halfHeight = bar.height * scale / 2
         let right = left + bar.width * scale
         var previous: CGFloat = -1
         coverage.withUnsafeMutableBufferPointer { output in
             guard let base = output.baseAddress else { return }
+            // Flush each row as soon as its last contribution arrives.
+            func flush(_ pixel: Int) {
+                let src = base.advanced(by: (pixel % slots) * width)
+                let start = pixel * width * 4 + 3
+                for i in 0..<width {
+                    bytes[start + i * 4] = UInt8(min(max(CGFloat(src[i]) * opacity, 0), 1) * 255 + 0.5)
+                    src[i] = 0
+                }
+            }
             for row in 0..<rows {
                 let y = max(0, abs(CGFloat(row) + 0.5 - halfHeight) - (halfHeight - radius))
                 if y != previous {
@@ -338,14 +350,12 @@ public final class L3GlassPlatterView: UIView {
                 let lo = max(0, row + first), hi = min(height, row + last + 1)
                 for pixel in lo..<hi {
                     var weight = weights[pixel - row - first]
-                    let dest = base.advanced(by: pixel * width)
+                    let dest = base.advanced(by: (pixel % slots) * width)
                     vDSP_vsma(line, 1, &weight, dest, 1, dest, 1, vDSP_Length(width))
                 }
+                flush(lo)
             }
-        }
-        var bytes = [UInt8](repeating: 0, count: height * width * 4)
-        for index in 0..<(height * width) {
-            bytes[index * 4 + 3] = UInt8(min(max(CGFloat(coverage[index]) * opacity, 0), 1) * 255 + 0.5)
+            for pixel in (rows + first)..<height { flush(pixel) }
         }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return bytes.withUnsafeMutableBytes { buffer -> CGImage? in

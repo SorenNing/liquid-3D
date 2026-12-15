@@ -91,5 +91,10 @@ assert 'edgeGlowLayer.contents = nil' in glass and 'shadowLayer.contents = nil' 
 assert 'static void EnsureConfig' in menu and 'L3ReadConfig()' not in menu.split('static void Setup(void)',1)[1]
 assert 'if (moved || resized || configure) [glass layoutIfNeeded]' in menu
 prefs=(p/'Prefs/Liquid3DPrefsController.m').read_text()
-assert prefs.index('if ([values[key] isEqual:value]) return') < prefs.index('CFPreferencesSetAppValue')
+assert prefs.index('if ([values[key] isEqual:value]) return') < prefs.index('CFPreferencesSetValue')
 print('PASS: original material and license hashes, settings, theme, radius, menu-only scope, cleanup, manual workflow, Python syntax')
+
+assert 'L3_SNAPSHOT' not in header+prefs+menu and 'L3Current(stateToken)' in menu
+assert 'notify_get_state' in header and 'notify_set_state' in header and 'return off' in header
+assert 'UIApplicationWillEnterForegroundNotification' in menu
+assert prefs.index('CFPreferencesSynchronize(') < prefs.index('if (!PublishValues(values))')

@@ -15,7 +15,11 @@
 @property(nonatomic,strong) NSMutableDictionary *pageValues;
 @end
 
-// Only mirror these six values, never unrelated domain contents.
+static BOOL PublishValues(NSDictionary *values) {
+    static int token = -1;
+    if (token < 0 && notify_register_check(L3_STATE,&token) != NOTIFY_STATUS_OK) return NO;
+    return L3Publish(token,L3ConfigFromValues(values));
+}
 static NSDictionary *L3SettingsValues(void) {
     L3Config c = L3ConfigFromValues(L3Preferences());
     return @{@"Enabled": @(c.enabled), @"HideSeparators": @(c.hideSeparators),
@@ -30,7 +34,10 @@ static NSDictionary *L3SettingsValues(void) {
 }
 
 - (NSMutableDictionary *)currentValues {
-    if (!_pageValues) _pageValues = [L3SettingsValues() mutableCopy];
+    if (!_pageValues) {
+        _pageValues = [L3SettingsValues() mutableCopy];
+        PublishValues(_pageValues);
+    }
     return _pageValues;
 }
 
@@ -53,12 +60,19 @@ static NSDictionary *L3SettingsValues(void) {
     else if ([key isEqualToString:@"Transparency"]) value = @(L3Number(value, 25, 100));
     else value = @([value boolValue]);
     if ([values[key] isEqual:value]) return;
-    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, L3_DOMAIN);
-    if (!CFPreferencesAppSynchronize(L3_DOMAIN)) return;
+    CFPreferencesSetValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value,
+                          L3_DOMAIN, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (!CFPreferencesSynchronize(L3_DOMAIN,kCFPreferencesCurrentUser,kCFPreferencesAnyHost)) {
+        _pageValues = nil;
+        return;
+    }
     values[key] = value;
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:values
-        format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-    [data writeToFile:L3_SNAPSHOT atomically:YES];
-    notify_post(L3_NOTIFY);
+    if (!PublishValues(values)) {
+        _pageValues = nil;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"liquid 3D"
+            message:@"设置已保存，但未能同步。请重新打开设置页。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
 }
 @end

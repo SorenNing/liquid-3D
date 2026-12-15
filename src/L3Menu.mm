@@ -9,15 +9,19 @@
 #import "L3Settings.h"
 static L3Config cfg;
 static BOOL configLoaded;
+static int stateToken = -1;
 static void SettingsChanged(void);
 static void EnsureConfig(void) {
     if (configLoaded) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         static int token;
+        if (stateToken < 0) notify_register_check(L3_STATE,&stateToken);
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) { SettingsChanged(); }];
         notify_register_dispatch(L3_NOTIFY,&token,dispatch_get_main_queue(),^(int) { SettingsChanged(); });
     });
-    cfg = L3ReadConfig();
+    cfg = L3Current(stateToken);
     configLoaded = YES;
 }
 static NSHashTable<UIView *> *liveLists;
@@ -294,7 +298,7 @@ static void Refresh(UIView *list) {
     L3MenuState *s = State(list);
     if (s.busy) return;
     if (list.window) EnsureConfig();
-    if (list.window && !s) {
+    if (list.window && !s && ![liveLists containsObject:list]) {
         if (!liveLists) liveLists = [NSHashTable weakObjectsHashTable];
         [liveLists addObject:list];
     }
@@ -393,7 +397,9 @@ static void Layout(UIView *v, SEL cmd) {
     ((void(*)(id,SEL))layoutOrig)(v,cmd); Refresh(v);
 }
 static void Window(UIView *v, SEL cmd) {
-    ((void(*)(id,SEL))windowOrig)(v,cmd); Refresh(v);
+    ((void(*)(id,SEL))windowOrig)(v,cmd);
+    if (v.window && configLoaded && !State(v)) SettingsChanged();
+    Refresh(v);
 }
 
 static id ReadObject(id receiver, const char *name) {
@@ -457,7 +463,7 @@ static void Gesture(UIView *menu, SEL cmd, UIGestureRecognizer *g) {
     if (!cfg.enabled || !cfg.glow || ![g isKindOfClass:UIGestureRecognizer.class]) return;
     UIView *list = Part(menu,"currentListView");
     if ([list isKindOfClass:listClass]) { [State(list) track:g]; return; }
-    for (UIView *candidate in liveLists.allObjects)
+    for (UIView *candidate in liveLists)
         if ([candidate isDescendantOfView:menu]) [State(candidate) track:g];
 }
 static void CellGlow(L3MenuState *s, UIView *cell, BOOL on) {
@@ -631,6 +637,12 @@ static void Install(Class cls,SEL sel,char argument,IMP next,IMP *saved) {
 static void Setup(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // Keep the state name registered across app exits. Seed it from the global domain only here.
+        if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"] &&
+            notify_register_check(L3_STATE,&stateToken) == NOTIFY_STATUS_OK) {
+            NSDictionary *values = L3Preferences();
+            if (values) L3Publish(stateToken,L3ConfigFromValues(values));
+        }
         listClass = NSClassFromString(@"_UIContextMenuListView");
         menuClass = NSClassFromString(@"_UIContextMenuView");
         cellClass = NSClassFromString(@"_UIContextMenuCell");
