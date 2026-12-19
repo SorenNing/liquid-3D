@@ -53,11 +53,11 @@ static Class popoverClass, sfContentClass, sfControlClass, sfBgClass;
 static Class sepClasses[4];
 static IMP sepHiddenOrig[4], sepAlphaOrig[4], sepWindowOrig[4], sepApplyOrig[4];
 static IMP cvLayoutOrig, cvAddedOrig, hairlineOrig;
-static IMP sfAppearOrig, sfLayoutOrig, sfCtrlHighlightOrig, sfCtrlBgOrig, sfBgLayoutOrig, sfSepOrig, sfBgModeOrig;
+static IMP sfAppearOrig, sfLayoutOrig, sfCtrlHighlightOrig, sfCtrlBgOrig, sfBgLayoutOrig, sfSepOrig, sfBgModeOrig, sfPopoverLayoutOrig;
 static IMP listMetricsOrig, metricsInitOrig;
 static char metricsSavedKey;
 static NSHashTable<UIView *> *liveSeparators;
-static char sfHostKey;
+static char sfHostKey, sfPopoverKey;
 static UIView *OwnerList(UIView *v);
 static void ApplyMetricsHide(id metrics);
 static BOOL IsSepClass(UIView *v);
@@ -815,7 +815,12 @@ static void RefreshSafariMenu(UIViewController *vc) {
     }
     UIView *popover = root.superview;
     while (popover && ![popover isKindOfClass:popoverClass]) popover = popover.superview;
-    UIView *host = popover ? (Part(popover, "clipView") ?: root) : root;
+    UIView *glassHost = popover ?: root;
+    if (popover) {
+        NSHashTable *weakRef = [NSHashTable weakObjectsHashTable];
+        [weakRef addObject:vc];
+        objc_setAssociatedObject(popover, &sfPopoverKey, weakRef, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (!s) {
         s = [L3MenuState new];
         s.list = root;
@@ -826,41 +831,52 @@ static void RefreshSafariMenu(UIViewController *vc) {
     s.busy = YES;
     Observe(s, root);
     if (popover) Observe(s, popover);
-    CGRect b = host.bounds;
+    CGRect b = root.bounds;
+    if (popover) {
+        UIView *cv = Part(popover, "contentView");
+        if (cv && cv.bounds.size.width > 2 && cv.bounds.size.height > 2)
+            b = [cv convertRect:cv.bounds toView:popover];
+        else
+            b = [root convertRect:root.bounds toView:popover];
+    }
     if (s.light) {
         if (!CGRectEqualToRect(s.light.frame, root.bounds)) s.light.frame = root.bounds;
         if (s.light.layer.cornerRadius != Radius(root.bounds)) s.light.layer.cornerRadius = Radius(root.bounds);
     }
     BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
-    if (!reduced && b.size.width > 2 && b.size.height > 2 && b.size.width <= 1500 && b.size.height <= 2048) {
+    if (!reduced && b.size.width > 2 && b.size.height > 2 && b.size.width <= 1500 && b.size.height <= 2048 &&
+        isfinite(b.origin.x) && isfinite(b.origin.y)) {
         BOOL fresh = !s.glass;
         if (fresh) s.glass = (__bridge_transfer UIView *)L3CreatePlatter();
         UIView *glass = s.glass;
         if (glass) {
-            BOOL moved = glass.superview != host;
-            if (moved) [host insertSubview:glass atIndex:0];
-            else if (host.subviews.firstObject != glass) [host sendSubviewToBack:glass];
+            BOOL moved = glass.superview != glassHost;
+            if (moved) [glassHost insertSubview:glass atIndex:0];
+            else if (glassHost.subviews.firstObject != glass) [glassHost sendSubviewToBack:glass];
             BOOL resized = !CGRectEqualToRect(glass.frame, b);
             if (resized) glass.frame = b;
-            BOOL configure = fresh || s.appliedRadius != Radius(b) || s.appliedTransparency != cfg.transparency;
+            CGFloat rad = Radius(b);
+            BOOL configure = fresh || s.appliedRadius != rad || s.appliedTransparency != cfg.transparency;
             if (configure) {
-                s.appliedRadius = Radius(b); s.appliedTransparency = cfg.transparency;
-                L3ConfigurePlatter((__bridge void *)glass, Radius(b), cfg.transparency);
+                s.appliedRadius = rad; s.appliedTransparency = cfg.transparency;
+                L3ConfigurePlatter((__bridge void *)glass, rad, cfg.transparency);
             }
             if (moved || resized || configure) [glass layoutIfNeeded];
             Clear(s.changes, root);
-            Clear(s.changes, host);
-            Align(s.changes, host, Radius(b), YES);
             if (popover) {
                 Clear(s.changes, popover);
-                Align(s.changes, popover, Radius(b), NO);
+                Align(s.changes, popover, rad, NO);
+                for (UIView *mid = root; mid && mid != popover; mid = mid.superview) {
+                    Clear(s.changes, mid);
+                    Align(s.changes, mid, rad, YES);
+                }
                 NSMutableSet *found = [NSMutableSet set];
                 UIView *pbg = Part(popover, "backgroundView");
                 UIView *pshadow = Part(popover, "shadowView");
                 if (pbg) [found addObject:pbg];
                 if (pshadow) [found addObject:pshadow];
                 for (UIView *sub in popover.subviews) {
-                    if (sub == host || [root isDescendantOfView:sub] || [sub isKindOfClass:UIControl.class]) continue;
+                    if (sub == glass || [root isDescendantOfView:sub] || [sub isKindOfClass:UIControl.class]) continue;
                     NSString *n = NSStringFromClass(sub.class);
                     if ((cutoutClass && [sub isKindOfClass:cutoutClass]) || [sub isKindOfClass:UIVisualEffectView.class] ||
                         [n containsString:@"Popover"] || [n containsString:@"Chrome"] || [n containsString:@"Background"]) {
@@ -873,12 +889,20 @@ static void RefreshSafariMenu(UIViewController *vc) {
                 for (UIView *v in found) {
                     if (!v.hidden) { [s.muted addObject:v]; v.hidden = YES; }
                 }
+            } else {
+                Align(s.changes, root, rad, NO);
             }
             ClearSafariTree(root, root, s, 8);
         }
     }
     if (s.light && root.subviews.lastObject != s.light) [root bringSubviewToFront:s.light];
     s.busy = NO;
+}
+static void SFPopoverLayout(UIView *popover, SEL cmd) {
+    if (sfPopoverLayoutOrig) ((void(*)(id,SEL))sfPopoverLayoutOrig)(popover, cmd);
+    NSHashTable *weakRef = objc_getAssociatedObject(popover, &sfPopoverKey);
+    UIViewController *vc = weakRef.anyObject;
+    if (vc && [vc isKindOfClass:sfContentClass]) RefreshSafariMenu(vc);
 }
 static void SFAppear(UIViewController *vc, SEL cmd, BOOL animated) {
     if (sfAppearOrig) ((void(*)(id,SEL,BOOL))sfAppearOrig)(vc, cmd, animated);
@@ -1142,6 +1166,7 @@ static void Setup(void) {
         sfControlClass = NSClassFromString(@"_SFSettingsAlertControl");
         sfBgClass = NSClassFromString(@"_SFSettingsAlertItemBackgroundView");
         if (popoverClass && sfContentClass && sfControlClass) {
+            HookRaw(popoverClass, @selector(layoutSubviews), (IMP)SFPopoverLayout, &sfPopoverLayoutOrig);
             HookRaw(sfContentClass, @selector(viewWillAppear:), (IMP)SFAppear, &sfAppearOrig);
             HookRaw(sfContentClass, @selector(viewDidLayoutSubviews), (IMP)SFLayout, &sfLayoutOrig);
             HookRaw(sfControlClass, @selector(setHighlighted:), (IMP)SFControlHighlight, &sfCtrlHighlightOrig);
