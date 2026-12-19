@@ -57,7 +57,13 @@ static IMP sfAppearOrig, sfLayoutOrig, sfCtrlHighlightOrig, sfCtrlBgOrig, sfBgLa
 static IMP listMetricsOrig, metricsInitOrig;
 static char metricsSavedKey;
 static NSHashTable<UIView *> *liveSeparators;
+static NSInteger activeMenuCount = 0;
 static char sfHostKey, sfPopoverKey;
+static inline BOOL HasCls(id obj, const char *sub) {
+    if (!obj) return NO;
+    const char *n = class_getName(object_getClass(obj));
+    return n && strstr(n, sub) != NULL;
+}
 static UIView *OwnerList(UIView *v);
 static void ApplyMetricsHide(id metrics);
 static BOOL IsSepClass(UIView *v);
@@ -143,7 +149,7 @@ static void Lines(UIView *v, L3Changes *changes, CGFloat width) {
         if (h <= 0 || h > 44) continue;
         BOOL hairline = h <= 1.5 && cfg.hideSeparators && (!line.contents || line.backgroundColor);
         BOOL groupBar = cfg.pill && h >= 12 && (v.backgroundColor || line.cornerRadius > 0 ||
-            [NSStringFromClass(v.class) containsString:@"Background"] || [NSStringFromClass(v.class) containsString:@"Decoration"]);
+            HasCls(v, "Background") || HasCls(v, "Decoration"));
         if (!hairline && !groupBar) continue;
         L3Original *o = Save(changes,v);
         if (!o.horizontal) o.horizontal = [NSHashTable weakObjectsHashTable];
@@ -153,8 +159,8 @@ static void Lines(UIView *v, L3Changes *changes, CGFloat width) {
 static BOOL Stripe(UIView *v, CGFloat width) {
     CGFloat h = v.bounds.size.height;
     if (h <= 0 || h > 16 || v.bounds.size.width < width*.40) return NO;
-    NSString *n = NSStringFromClass(v.class);
-    BOOL divider = [n containsString:@"Separator"] || [n containsString:@"Divider"] || [n containsString:@"Hairline"];
+    const char *cn = class_getName(object_getClass(v));
+    BOOL divider = cn && (strstr(cn, "Separator") || strstr(cn, "Divider") || strstr(cn, "Hairline"));
     BOOL decoration = divider || [v isMemberOfClass:UIView.class] || [v isKindOfClass:UIVisualEffectView.class] ||
         ([v isKindOfClass:UICollectionReusableView.class] && ![v isKindOfClass:UICollectionViewCell.class]);
     if (!decoration || (!cfg.hideSeparators && h <= 1.5)) return NO;
@@ -175,10 +181,10 @@ static void RowDecorations(UIView *host, UICollectionViewCell *cell, L3Changes *
     for (UIView *v in host.subviews) {
         if (v == pill || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UILabel.class] ||
             [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UIScrollView.class]) continue;
-        NSString *name = NSStringFromClass(v.class);
-        BOOL content = v == cell.contentView || [name containsString:@"CellContentView"];
-        BOOL paint = v == cell.selectedBackgroundView || v == cell.backgroundView || [name containsString:@"Highlight"] ||
-            [name containsString:@"Selection"] || [name containsString:@"Background"] || [v isKindOfClass:UIVisualEffectView.class] ||
+        const char *cn = class_getName(object_getClass(v));
+        BOOL content = v == cell.contentView || (cn && strstr(cn, "CellContentView"));
+        BOOL paint = v == cell.selectedBackgroundView || v == cell.backgroundView || (cn && (strstr(cn, "Highlight") ||
+            strstr(cn, "Selection") || strstr(cn, "Background"))) || [v isKindOfClass:UIVisualEffectView.class] ||
             ([v isMemberOfClass:UIView.class] && v.bounds.size.width >= cell.bounds.size.width*.8 && v.bounds.size.height >= cell.bounds.size.height*.7);
         if (!content && (Stripe(v,cell.bounds.size.width) || (cfg.pill && paint)) && !HasForeground(v,7)) {
             Suppress(v,changes); continue;
@@ -202,7 +208,10 @@ static void RowDecorations(UIView *host, UICollectionViewCell *cell, L3Changes *
 @property(nonatomic,strong) CAGradientLayer *spot;
 @property(nonatomic,strong) NSHashTable<UIView *> *pills;
 @property(nonatomic,weak) UIView *active;
-@property(nonatomic) BOOL busy;
+@property(nonatomic) BOOL busy, dirty, counted;
+@property(nonatomic) CGRect lastBounds;
+@property(nonatomic) NSUInteger lastSubCount;
+@property(nonatomic) uint64_t lastCfgWord;
 @end
 static void Observe(L3MenuState *s,UIView *v);
 static void SyncCell(UICollectionViewCell *cell);
@@ -241,10 +250,10 @@ static void Collect(UIView *v, UIView *list, L3MenuState *s, UIView *bg, UIView 
     }
     if (cfg.hideSeparators && IsSepClass(v)) { [found addObject:v]; ForceSepHidden(v); return; }
     if (Stripe(v,list.bounds.size.width) && !HasForeground(v,8)) { [found addObject:v]; return; }
-    NSString *name = NSStringFromClass(v.class);
+    const char *cn = class_getName(object_getClass(v));
     BOOL named = v == bg || v == obscuring;
-    BOOL effect = [v isKindOfClass:UIVisualEffectView.class] || [name isEqualToString:@"_UIVisualEffectBackdropView"] ||
-        [name containsString:@"MaterialView"] || [name containsString:@"BackgroundView"];
+    BOOL effect = [v isKindOfClass:UIVisualEffectView.class] || (cn && (strcmp(cn, "_UIVisualEffectBackdropView") == 0 ||
+        strstr(cn, "MaterialView") || strstr(cn, "BackgroundView")));
     CGRect r = [v convertRect:v.bounds toView:list];
     CGRect b = list.bounds;
     BOOL fills = fabs(r.origin.x-b.origin.x)<1 && fabs(r.origin.y-b.origin.y)<1 &&
@@ -288,6 +297,7 @@ static void Detach(UIView *list,L3MenuState *s) {
     for (UIView *pill in s.pills.allObjects) {
         [pill.layer removeAllAnimations]; pill.alpha = 0; [pill removeFromSuperview];
     }
+    if (s.counted) { s.counted = NO; if (activeMenuCount > 0) activeMenuCount--; }
     objc_setAssociatedObject(list,&stateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void SettingsChanged(void) {
@@ -342,7 +352,7 @@ static void Refresh(UIView *list) {
     Observe(s,list);
     UIView *menu = list.superview;
     while (menu && ![menu isKindOfClass:menuClass]) {
-        if (cfg.glow && [NSStringFromClass(menu.class) containsString:@"ContextMenu"]) Observe(s,menu);
+        if (cfg.glow && HasCls(menu, "ContextMenu")) Observe(s,menu);
         menu = menu.superview;
     }
     if (menu) Observe(s,menu);
@@ -369,6 +379,15 @@ static void Refresh(UIView *list) {
                 L3ConfigurePlatter((__bridge void *)glass,Radius(b),cfg.transparency);
             }
             if (moved || resized || configure) [glass layoutIfNeeded];
+            uint64_t cfgWord = L3Pack(cfg);
+            NSUInteger subCount = list.subviews.count;
+            BOOL needWalk = fresh || moved || resized || configure || s.dirty ||
+                            !CGRectEqualToRect(s.lastBounds, b) || s.lastSubCount != subCount || s.lastCfgWord != cfgWord;
+            if (needWalk) {
+                s.dirty = NO;
+                s.lastBounds = b;
+                s.lastSubCount = subCount;
+                s.lastCfgWord = cfgWord;
             Clear(s.changes,list);
             Align(s.changes,list,Radius(b),NO);
             UIView *bg = Part(list,"bgView"), *obscuring = Part(list,"obscuringMaterialView");
@@ -378,10 +397,9 @@ static void Refresh(UIView *list) {
                     if (v == list || HideCutout(v) || [v isKindOfClass:listClass] || [list isDescendantOfView:v]) continue;
                     // Preserve system controls and any user-added views in the menu host.
                     if (v.bounds.size.width > b.size.width * 1.6 && v.bounds.size.height > b.size.height * 1.6) continue;
-                    NSString *name = NSStringFromClass(v.class);
+                    const char *cn = class_getName(object_getClass(v));
                     BOOL outerMat = [v isKindOfClass:UIVisualEffectView.class] || v == obscuring ||
-                        [name containsString:@"Material"] || [name containsString:@"Background"] || [name containsString:@"Backdrop"] ||
-                        [name containsString:@"Platter"];
+                        (cn && (strstr(cn, "Material") || strstr(cn, "Background") || strstr(cn, "Backdrop") || strstr(cn, "Platter")));
                     if (!outerMat || HasForeground(v,10)) continue;
                     CGRect r = [v convertRect:v.bounds toView:list];
                     // Do not hide sibling overlays or input views belonging to another menu.
@@ -399,6 +417,7 @@ static void Refresh(UIView *list) {
                 if (!HideCutout(v)) Collect(v,list,s,bg,obscuring,found,10);
             }
             Reconcile(s,found);
+            }
         }
     } else if (reduced && s.glass) Restore(s);
     if (s.light && list.subviews.lastObject != s.light) [list bringSubviewToFront:s.light];
@@ -413,6 +432,7 @@ static void Added(UIView *list,SEL cmd,UIView *child) {
     if (HideCutout(child)) return;
     L3MenuState *s = State(list);
     if (!s || s.busy || child == s.light || child == s.glass || !list.window) return;
+    s.dirty = YES;
     // UIKit coalesces layout invalidations before display, without retaining menu state.
     [list setNeedsLayout];
 }
@@ -421,7 +441,10 @@ static void Layout(UIView *v, SEL cmd) {
 }
 static void Window(UIView *v, SEL cmd) {
     ((void(*)(id,SEL))windowOrig)(v,cmd);
-    if (v.window && configLoaded && !State(v)) SettingsChanged();
+    if (v.window && configLoaded && !State(v)) {
+        L3Config fresh = L3Current(stateToken);
+        if (L3Pack(fresh) != L3Pack(cfg)) SettingsChanged();
+    }
     Refresh(v);
 }
 
@@ -452,10 +475,19 @@ static void Spot(L3MenuState *s, CGPoint p) {
         [list addSubview:v];
     }
     CGPoint next = [list convertPoint:p toView:s.light];
-    if (!CGPointEqualToPoint(s.spot.position,next)) s.spot.position = next;
+    CGPoint cur = s.spot.position;
+    if (fabs(cur.x - next.x) >= 0.5 || fabs(cur.y - next.y) >= 0.5) s.spot.position = next;
     Fade(s.light,YES,.12,.28);
 }
 @implementation L3MenuState
+- (instancetype)init {
+    self = [super init];
+    if (self) { _counted = YES; _dirty = YES; activeMenuCount++; }
+    return self;
+}
+- (void)dealloc {
+    if (_counted) { _counted = NO; if (activeMenuCount > 0) activeMenuCount--; }
+}
 - (void)track:(UIGestureRecognizer *)g {
     UIView *list = self.list;
     if (!list || State(list) != self || !cfg.glow) return;
@@ -475,7 +507,7 @@ static void Observe(L3MenuState *s, UIView *view) {
     for (UIGestureRecognizer *g in view.gestureRecognizers) {
         if ([s.watched containsObject:g]) continue;
         if (![g isKindOfClass:UIPanGestureRecognizer.class] && ![g isKindOfClass:UILongPressGestureRecognizer.class] &&
-            ![NSStringFromClass(g.class) containsString:@"Selection"]) continue;
+            !HasCls(g, "Selection")) continue;
         if (!s.watched) s.watched = [NSHashTable weakObjectsHashTable];
         [s.watched addObject:g];
         [g addTarget:s action:@selector(track:)];
@@ -672,6 +704,7 @@ static BOOL ShouldHideSep(UIView *v) {
     EnsureConfig();
     if (!cfg.enabled || !cfg.hideSeparators) return NO;
     int slot = SepSlot(object_getClass(v));
+    if (slot == 3 && activeMenuCount <= 0) return NO;
     UIView *host = OwnerList(v);
     if (slot >= 0 && slot <= 2) {
         if (v.superview && !host) return NO;
@@ -726,7 +759,7 @@ static void ListHairline(UIView *list, SEL cmd) {
 }
 static void CVLayout(UICollectionView *cv, SEL cmd) {
     if (cvLayoutOrig) ((void(*)(id,SEL))cvLayoutOrig)(cv, cmd);
-    if (!cfg.enabled || !cfg.hideSeparators || !cv.window) return;
+    if (activeMenuCount <= 0 || !cfg.enabled || !cfg.hideSeparators || !cv.window) return;
     UIView *host = OwnerList(cv);
     if (!host) return;
     L3MenuState *s = State(host);
@@ -742,7 +775,7 @@ static void CVLayout(UICollectionView *cv, SEL cmd) {
 }
 static void CVAdded(UICollectionView *cv, SEL cmd, UIView *child) {
     if (cvAddedOrig) ((void(*)(id,SEL,id))cvAddedOrig)(cv, cmd, child);
-    if (!cfg.enabled || !cfg.hideSeparators || [child isKindOfClass:UICollectionViewCell.class]) return;
+    if (activeMenuCount <= 0 || !cfg.enabled || !cfg.hideSeparators || [child isKindOfClass:UICollectionViewCell.class]) return;
     UIView *host = OwnerList(cv);
     if (!host) return;
     L3MenuState *s = State(host);
@@ -780,7 +813,7 @@ static void ClearSafariTree(UIView *v, UIView *root, L3MenuState *s, unsigned de
         return;
     }
     if ([v isKindOfClass:UIScrollView.class] || [v isKindOfClass:UIStackView.class] ||
-        v == root || [NSStringFromClass(v.class) containsString:@"Wrapper"]) {
+        v == root || HasCls(v, "Wrapper")) {
         Clear(s.changes, v);
         Lines(v, s.changes, root.bounds.size.width);
     }
@@ -808,6 +841,7 @@ static void RefreshSafariMenu(UIViewController *vc) {
             [s.glass removeFromSuperview]; s.glass = nil;
             [s.light removeFromSuperview]; s.light = nil; s.spot = nil;
             for (UIView *pill in s.pills.allObjects) { [pill.layer removeAllAnimations]; pill.alpha = 0; [pill removeFromSuperview]; }
+            if (s.counted) { s.counted = NO; if (activeMenuCount > 0) activeMenuCount--; }
             objc_setAssociatedObject(root, &stateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (!root.window && liveLists) [liveLists removeObject:root];
@@ -862,6 +896,15 @@ static void RefreshSafariMenu(UIViewController *vc) {
                 L3ConfigurePlatter((__bridge void *)glass, rad, cfg.transparency);
             }
             if (moved || resized || configure) [glass layoutIfNeeded];
+            uint64_t cfgWord = L3Pack(cfg);
+            NSUInteger subCount = root.subviews.count;
+            BOOL needWalk = fresh || moved || resized || configure || s.dirty ||
+                            !CGRectEqualToRect(s.lastBounds, b) || s.lastSubCount != subCount || s.lastCfgWord != cfgWord;
+            if (needWalk) {
+                s.dirty = NO;
+                s.lastBounds = b;
+                s.lastSubCount = subCount;
+                s.lastCfgWord = cfgWord;
             Clear(s.changes, root);
             if (popover) {
                 Clear(s.changes, popover);
@@ -877,9 +920,9 @@ static void RefreshSafariMenu(UIViewController *vc) {
                 if (pshadow) [found addObject:pshadow];
                 for (UIView *sub in popover.subviews) {
                     if (sub == glass || [root isDescendantOfView:sub] || [sub isKindOfClass:UIControl.class]) continue;
-                    NSString *n = NSStringFromClass(sub.class);
+                    const char *cn = class_getName(object_getClass(sub));
                     if ((cutoutClass && [sub isKindOfClass:cutoutClass]) || [sub isKindOfClass:UIVisualEffectView.class] ||
-                        [n containsString:@"Popover"] || [n containsString:@"Chrome"] || [n containsString:@"Background"]) {
+                        (cn && (strstr(cn, "Popover") || strstr(cn, "Chrome") || strstr(cn, "Background")))) {
                         if (!HasForeground(sub, 6)) [found addObject:sub];
                     }
                 }
@@ -893,6 +936,7 @@ static void RefreshSafariMenu(UIViewController *vc) {
                 Align(s.changes, root, rad, NO);
             }
             ClearSafariTree(root, root, s, 8);
+            }
         }
     }
     if (s.light && root.subviews.lastObject != s.light) [root bringSubviewToFront:s.light];
@@ -900,6 +944,7 @@ static void RefreshSafariMenu(UIViewController *vc) {
 }
 static void SFPopoverLayout(UIView *popover, SEL cmd) {
     if (sfPopoverLayoutOrig) ((void(*)(id,SEL))sfPopoverLayoutOrig)(popover, cmd);
+    if (activeMenuCount <= 0) return;
     NSHashTable *weakRef = objc_getAssociatedObject(popover, &sfPopoverKey);
     UIViewController *vc = weakRef.anyObject;
     if (vc && [vc isKindOfClass:sfContentClass]) RefreshSafariMenu(vc);
@@ -999,6 +1044,7 @@ static void ApplyMetricsHide(id metrics) {
     SEL selSetTitleS = sel_registerName("setMenuTitleAlwaysShowsSeparator:");
 
     if (cfg.enabled && cfg.hideSeparators) {
+        if (saved && [saved[@"_on"] boolValue]) return;
         if (!saved) {
             saved = [NSMutableDictionary dictionary];
             if ([metrics respondsToSelector:selItemH])
@@ -1033,6 +1079,7 @@ static void ApplyMetricsHide(id metrics) {
             ((void(*)(id,SEL,id))objc_msgSend)(metrics, selSetItemE, nil);
         if ([metrics respondsToSelector:selSetTitleS])
             ((void(*)(id,SEL,BOOL))objc_msgSend)(metrics, selSetTitleS, NO);
+        saved[@"_on"] = @YES;
     } else if (saved) {
         if (saved[@"itemH"] && [metrics respondsToSelector:selSetItemH])
             ((void(*)(id,SEL,double))objc_msgSend)(metrics, selSetItemH, [saved[@"itemH"] doubleValue]);
