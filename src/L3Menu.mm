@@ -58,19 +58,7 @@ static IMP listMetricsOrig, metricsInitOrig;
 static char metricsSavedKey;
 static NSHashTable<UIView *> *liveSeparators;
 static char sfHostKey;
-static L3MenuState *State(UIView *list);
-static L3MenuState *Owner(UIView *cell);
 static UIView *OwnerList(UIView *v);
-static void Clear(L3Changes *map, UIView *v);
-static void Align(L3Changes *map, UIView *v, CGFloat radius, BOOL clip);
-static void Lines(UIView *v, L3Changes *changes, CGFloat width);
-static BOOL Stripe(UIView *v, CGFloat width);
-static BOOL HasForeground(UIView *v, unsigned depth);
-static void Suppress(UIView *v, L3Changes *changes);
-static void Observe(L3MenuState *s, UIView *v);
-static void Spot(L3MenuState *s, CGPoint p);
-static void Fade(UIView *v, BOOL show, double inTime, double outTime);
-static UIView *Decoration(void);
 // Called only on direct children of menu hosts. No glass/lifecycle prerequisite.
 static NSHashTable<UIView *> *hiddenCutouts;
 static BOOL HideCutout(UIView *child) {
